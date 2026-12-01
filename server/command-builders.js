@@ -8,7 +8,6 @@ export const EDIT_MODELS = new Set(['omni-1.2', 'omni-1.2-flash', 'omni-flash'])
 export const IMAGE_SCALES = new Set(['2k', '4k']);
 export const VIDEO_SCALES = new Set(['4k', '1080p', '720p', '270p']);
 export const CAPTION_POSITIONS = new Set(['bottom', 'top', 'middle']);
-export const DELOGO_REGIONS = new Set(['bottom-right', 'bottom-left', 'top-right', 'top-left', 'center']);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PROFILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -230,11 +229,6 @@ export function validateJobPayload(type, p) {
     case 'video-assemble':
       if (!Array.isArray(p.clips) || p.clips.length < 2 || p.clips.length > 20) errors.push('Assemble requires 2-20 clips.');
       if (!p.outFile) errors.push('Output file is required.');
-      break;
-    case 'video-delogo':
-      if (!p.file) errors.push('A video file path is required.');
-      if (!p.outFile) errors.push('Output file is required.');
-      if (p.region && !DELOGO_REGIONS.has(p.region)) errors.push('Delogo region must be bottom-right, bottom-left, top-right, top-left or center.');
       break;
     default:
       errors.push(`Unsupported job type: ${type}`);

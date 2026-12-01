@@ -676,14 +676,6 @@ app.post('/api/assets/:id/actions', (req, res) => {
     payload.file = asset.media_id || asset.path;
     payload.outFile = path.join(STUDIO_ROOT, 'runs', 'postprocess', `${crypto.randomUUID()}-captions.mp4`);
     payload.position = settings.position || 'bottom';
-  } else if (action === 'remove-watermark') {
-    type = 'video-delogo';
-    payload.file = asset.path;
-    payload.outFile = path.join(STUDIO_ROOT, 'runs', 'postprocess', `${crypto.randomUUID()}-delogo.mp4`);
-    payload.region = settings.region || 'bottom-right';
-    for (const key of ['x', 'y', 'w', 'h']) {
-      if (settings[key] !== undefined && settings[key] !== null && settings[key] !== '') payload[key] = Number(settings[key]);
-    }
   } else if (action === 'assemble') {
     type = 'video-assemble';
     const ids = Array.isArray(settings.assetIds) ? settings.assetIds : [];

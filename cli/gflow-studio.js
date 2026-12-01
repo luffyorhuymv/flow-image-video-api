@@ -46,8 +46,6 @@ COMMANDS
                                  [--max-credits <n>] [--ack-credits]
                  captions        [--position bottom|top|middle] [--language <l>] [--srt <file>]
                  assemble        --asset-ids <id,id,...>
-                 remove-watermark [--region bottom-right|bottom-left|top-right|top-left|center]
-                                  [--x <px> --y <px> --w <px> --h <px>]   (local ffmpeg delogo)
 
   storyboard parse (--script <text> | --script-file <path>) [--mode structured|ai]
 
@@ -57,13 +55,12 @@ COMMANDS
                video-r2v (--ref <assetId>...)
         options: [--model <m>] [--aspect 16:9|9:16|1:1|4:3|3:4] [--count 1-4]
                  [--duration 3-15] [--resolution 360p|720p] [--max-credits <n>]
-                 [--auto-delogo [--delogo-region <region>]] [--idempotency-key <k>]
+                 [--idempotency-key <k>]
   run storyboard --workspace <id> --profile <p> (--script <text> | --script-file <path>)
         options: [--parse-mode structured|ai] [--auto | --review]   (default review)
                  [--image-model <m>] [--video-model <m>] [--aspect 16:9|9:16]
                  [--image-count 1-4] [--video-duration 3-15] [--video-resolution 360p|720p]
-                 [--max-credits <n>] [--auto-delogo [--delogo-region <region>]]
-                 [--no-submit] [--idempotency-key <k>]
+                 [--max-credits <n>] [--no-submit] [--idempotency-key <k>]
   run list [--workspace <id>]
   run get <id>
   run submit <id>
@@ -272,10 +269,6 @@ async function main() {
       if (flags.position !== undefined) settings.position = flag(flags, 'position');
       if (flags.language !== undefined) settings.language = flag(flags, 'language');
       if (flags.srt !== undefined) settings.srt = flag(flags, 'srt');
-      if (flags.region !== undefined) settings.region = flag(flags, 'region');
-      for (const key of ['x', 'y', 'w', 'h']) {
-        if (flags[key] !== undefined) settings[key] = flagNum(flags, key);
-      }
       if (flags['max-credits'] !== undefined) settings.maxCredits = flagNum(flags, 'max-credits');
       if (flags.refs !== undefined || flags.ref !== undefined) {
         settings.refs = [...flagList(flags, 'ref'), ...csvList(flags.refs)];
@@ -311,9 +304,7 @@ async function main() {
         maxCredits: flagNum(flags, 'max-credits'),
         refs: flagList(flags, 'ref'),
         initialFrame: flag(flags, 'initial-frame'),
-        endFrame: flag(flags, 'end-frame'),
-        autoDelogo: Boolean(flags['auto-delogo']),
-        delogoRegion: flag(flags, 'delogo-region') || 'bottom-right'
+        endFrame: flag(flags, 'end-frame')
       };
       if (!promptList.length) throw new StudioApiError('At least one --prompt or --prompts-file is required.');
       out = await client.createRun({
@@ -339,8 +330,6 @@ async function main() {
         videoDuration: flagNum(flags, 'video-duration') ?? null,
         videoResolution: flag(flags, 'video-resolution') || null,
         maxCredits: flagNum(flags, 'max-credits') ?? null,
-        autoDelogo: Boolean(flags['auto-delogo']),
-        delogoRegion: flag(flags, 'delogo-region') || 'bottom-right',
         submit: flags['no-submit'] ? false : true,
         idempotencyKey: flag(flags, 'idempotency-key') || null
       });

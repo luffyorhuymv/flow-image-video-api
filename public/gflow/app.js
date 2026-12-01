@@ -50,7 +50,6 @@ const STATUS_LABELS = {
   partial: 'một phần', failed: 'lỗi', timeout: 'quá giờ', awaiting_review: 'chờ duyệt',
   image_queued: 'chờ ảnh', image_running: 'đang tạo ảnh', image_done: 'ảnh xong',
   video_queued: 'chờ video', video_running: 'đang tạo video', video_done: 'video xong',
-  delogo_queued: 'chờ xoá logo', delogo_running: 'đang xoá logo',
   assembling: 'đang ghép', stopped: 'đã dừng', skipped: 'bỏ qua', interrupted: 'gián đoạn'
 };
 const TYPE_LABELS = {
@@ -59,7 +58,7 @@ const TYPE_LABELS = {
   'video-t2v': 'Chữ → Video', 'video-i2v': 'Ảnh → Video', 'video-r2v': 'Tham chiếu → Video',
   'image-upscale': 'Upscale ảnh', 'video-upscale': 'Upscale video',
   'video-edit': 'Sửa video', 'video-extend': 'Nối video',
-  'video-captions': 'Gắn captions', 'video-assemble': 'Ghép video', 'video-delogo': 'Xoá logo'
+  'video-captions': 'Gắn captions', 'video-assemble': 'Ghép video'
 };
 const ORIGIN_LABELS = { upload: 'tải lên', generated: 'đã tạo', processed: 'đã xử lý' };
 
@@ -202,7 +201,6 @@ function currentModeFields() {
 async function createGenerationRun() {
   await ensureWorkspace();
   const mode = $('generationMode').value;
-  const isVideo = mode.startsWith('video-');
   const prompts = $('genPrompt').value.split('\n').map((s) => s.trim()).filter(Boolean);
   const refs = selectedRefValues();
   const input = {
@@ -217,8 +215,7 @@ async function createGenerationRun() {
     maxCredits: $('genMaxCredits').value === '' ? null : Number($('genMaxCredits').value),
     refs,
     initialFrame: mode === 'video-i2v' ? refs[0] : undefined,
-    endFrame: mode === 'video-i2v' ? refs[1] : undefined,
-    autoDelogo: isVideo && $('genAutoDelogo')?.checked ? true : undefined
+    endFrame: mode === 'video-i2v' ? refs[1] : undefined
   };
   if (mode === 'video-i2v') input.refs = [];
   const settings = { profile: $('profileSelect').value };
@@ -285,8 +282,7 @@ async function createStoryboardRun() {
     videoModel: $('storyVideoModel').value,
     aspect: $('storyAspect').value,
     imageCount: Number($('storyImageCount').value || 1),
-    maxCredits: $('storyMaxCredits').value === '' ? null : Number($('storyMaxCredits').value),
-    autoDelogo: $('storyAutoDelogo').checked
+    maxCredits: $('storyMaxCredits').value === '' ? null : Number($('storyMaxCredits').value)
   };
   const settings = { profile: $('profileSelect').value, aspect: input.aspect };
   const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ workspaceId: state.workspace.id, kind: 'storyboard', input, settings, idempotencyKey: crypto.randomUUID() }) });
@@ -359,7 +355,7 @@ function renderInspector() {
       <ul class="meta-list"><li>Tên<code>${esc(asset.name)}</code></li><li>Loại<code>${esc(asset.kind)} / ${esc(originLabel(asset.origin))}</code></li><li>Media ID<code>${esc(asset.media_id || '—')}</code></li><li>Project<code>${esc(asset.flow_project_id || '—')}</code></li><li>Dung lượng<code>${Math.round((asset.size || 0) / 1024)} KB</code></li></ul>
       <div class="inspector-actions">
         ${asset.kind === 'image' ? `<select id="imageScale"><option value="2k">Upscale 2K</option><option value="4k">Upscale 4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-image">Upscale ảnh</button>` : ''}
-        ${asset.kind === 'video' ? `<select id="videoScale"><option value="1080p">1080p</option><option value="720p">720p</option><option value="270p">270p GIF</option><option value="4k">4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-video">Upscale/xuất video</button><textarea id="videoActionPrompt" rows="3" placeholder="Prompt sửa/nối video"></textarea><button class="button button-secondary" data-asset-action="edit-video">Sửa video</button><button class="button button-secondary" data-asset-action="extend-video">Nối video</button><button class="button button-secondary" data-asset-action="captions">Gắn captions (local)</button><select id="delogoRegion"><option value="bottom-right">logo góc dưới-phải</option><option value="bottom-left">logo góc dưới-trái</option><option value="top-right">logo góc trên-phải</option><option value="top-left">logo góc trên-trái</option><option value="center">logo chính giữa</option></select><button class="button button-secondary" data-asset-action="remove-watermark">Xoá logo (local)</button>` : ''}
+        ${asset.kind === 'video' ? `<select id="videoScale"><option value="1080p">1080p</option><option value="720p">720p</option><option value="270p">270p GIF</option><option value="4k">4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-video">Upscale/xuất video</button><textarea id="videoActionPrompt" rows="3" placeholder="Prompt sửa/nối video"></textarea><button class="button button-secondary" data-asset-action="edit-video">Sửa video</button><button class="button button-secondary" data-asset-action="extend-video">Nối video</button><button class="button button-secondary" data-asset-action="captions">Gắn captions (local)</button>` : ''}
       </div>`;
     return;
   }
@@ -400,7 +396,6 @@ async function assetAction(action) {
   if (action === 'upscale-image') settings.scale = $('imageScale')?.value;
   if (action === 'upscale-video') settings.scale = $('videoScale')?.value;
   if (action === 'edit-video' || action === 'extend-video') settings.prompt = $('videoActionPrompt')?.value.trim();
-  if (action === 'remove-watermark') settings.region = $('delogoRegion')?.value || 'bottom-right';
   const creditActions = new Set(['upscale-video', 'edit-video', 'extend-video']);
   const credit = creditActions.has(action) || settings.scale === '4k';
   if (credit && !confirm('Thao tác này có thể tiêu Flow/Veo credits. Tiếp tục?')) return;

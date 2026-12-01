@@ -287,10 +287,6 @@ export class StudioClient {
     return this.assetAction(id, 'assemble', { profile, settings: { assetIds } });
   }
 
-  removeWatermark(id, { profile, region = 'bottom-right', x, y, w, h } = {}) {
-    return this.assetAction(id, 'remove-watermark', { profile, settings: { region, x, y, w, h } });
-  }
-
   // ---- High-level helpers ----
 
   generateImage({ workspaceId, profile, prompt, prompts, model = 'nano2', aspect = '16:9', count = 1, refs = [], idempotencyKey = null }) {
@@ -304,12 +300,12 @@ export class StudioClient {
     });
   }
 
-  generateVideo({ workspaceId, profile, prompt, prompts, model = 'veo-fast', aspect = '16:9', count = 1, duration = null, resolution = null, maxCredits = null, refs = [], initialFrame = null, endFrame = null, autoDelogo = false, delogoRegion = 'bottom-right', idempotencyKey = null }) {
+  generateVideo({ workspaceId, profile, prompt, prompts, model = 'veo-fast', aspect = '16:9', count = 1, duration = null, resolution = null, maxCredits = null, refs = [], initialFrame = null, endFrame = null, idempotencyKey = null }) {
     const mode = initialFrame ? 'video-i2v' : (refs.length ? 'video-r2v' : 'video-t2v');
     return this.createRun({
       workspaceId,
       kind: 'generation',
-      input: { mode, prompt, prompts, model, aspect, count, duration, resolution, maxCredits, refs, initialFrame, endFrame, autoDelogo, delogoRegion },
+      input: { mode, prompt, prompts, model, aspect, count, duration, resolution, maxCredits, refs, initialFrame, endFrame },
       settings: { profile },
       idempotencyKey
     });
@@ -329,8 +325,6 @@ export class StudioClient {
     videoDuration = null,
     videoResolution = null,
     maxCredits = null,
-    autoDelogo = false,
-    delogoRegion = 'bottom-right',
     submit = true,
     idempotencyKey = null
   }) {
@@ -342,7 +336,7 @@ export class StudioClient {
     return this.createRun({
       workspaceId,
       kind: 'storyboard',
-      input: { scenes: sceneList, storyboardMode, imageModel, videoModel, aspect, imageCount, videoDuration, videoResolution, maxCredits, autoDelogo, delogoRegion },
+      input: { scenes: sceneList, storyboardMode, imageModel, videoModel, aspect, imageCount, videoDuration, videoResolution, maxCredits },
       settings: { profile },
       idempotencyKey,
       submit
