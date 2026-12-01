@@ -1,4 +1,5 @@
 import { buildJobArgs } from './command-builders.js';
+import { runDelogo } from './ffmpeg.js';
 import { parseJson, runGflow, tail } from './gflow.js';
 import { handleJobFinished, now, toPublicJob } from './pipeline.js';
 import { scanDirectoryFiles } from './files.js';
@@ -19,7 +20,7 @@ export function createQueue(db) {
 
 function timeoutFor(type) {
   if (type.startsWith('image-')) return IMAGE_TIMEOUT_MS;
-  if (type.startsWith('video-assemble') || type.startsWith('video-captions')) return LOCAL_TIMEOUT_MS;
+  if (type.startsWith('video-assemble') || type.startsWith('video-captions') || type === 'video-delogo') return LOCAL_TIMEOUT_MS;
   return VIDEO_TIMEOUT_MS;
 }
 
@@ -32,7 +33,10 @@ async function runOne(ctx, job) {
   job.status = 'running';
   job.outDir = job.out_dir;
   job.payload = parseJson(job.payload_json) || {};
-  const result = await runGflow(buildJobArgs(job), timeoutFor(job.type));
+  const isLocalFfmpeg = job.type === 'video-delogo';
+  const result = isLocalFfmpeg
+    ? await runDelogo(job.payload, timeoutFor(job.type))
+    : await runGflow(buildJobArgs(job), timeoutFor(job.type));
   const parsed = parseJson(result.stdout);
   const files = scanDirectoryFiles(job.out_dir);
   let status = 'failed';
@@ -58,11 +62,14 @@ async function runOne(ctx, job) {
       if (failedPayload) error = parsed?.error_message || error;
     }
   }
+  const resultJson = isLocalFfmpeg
+    ? JSON.stringify({ status: status === 'success' ? 'ok' : 'fail', command: 'video delogo', region: result.region || null })
+    : (parsed ? JSON.stringify(parsed) : null);
 
   ctx.db.prepare(`
     UPDATE jobs SET status = ?, result_json = ?, exit_code = ?, error = ?, stdout_tail = ?, stderr_tail = ?, finished_at = ?
     WHERE id = ?
-  `).run(status, parsed ? JSON.stringify(parsed) : null, result.code, error || null, tail(result.stdout), tail(result.stderr), now(), job.id);
+  `).run(status, resultJson, result.code, error || null, tail(result.stdout), tail(result.stderr), now(), job.id);
 
   const fresh = jobRow(ctx.db, job.id);
   fresh.files = files;

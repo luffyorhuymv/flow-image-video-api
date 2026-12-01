@@ -107,7 +107,7 @@ function refreshJobAssets(ctx, jobRow) {
     const kind = mediaKind(filePath);
     created.push(insertAsset(db, {
       workspaceId,
-      origin: /(?:upscale|captions|assemble|edit|extend)/.test(jobRow.type) ? 'processed' : 'generated',
+      origin: /(?:upscale|captions|assemble|edit|extend|delogo)/.test(jobRow.type) ? 'processed' : 'generated',
       kind,
       name: path.basename(filePath),
       filePath,
@@ -121,6 +121,20 @@ function refreshJobAssets(ctx, jobRow) {
     }));
   }
   return created;
+}
+
+function enqueueDelogo(ctx, runId, sceneId, sourcePath, region) {
+  const delogoDir = path.join(ctx.studioRoot, 'runs', runId || 'unassigned', 'delogo');
+  fs.mkdirSync(delogoDir, { recursive: true });
+  const outFile = path.join(delogoDir, `delogo-${crypto.randomUUID()}.mp4`);
+  const job = enqueueRunJob(ctx, runId, sceneId, 'video-delogo', { file: sourcePath, outFile, region: region || 'bottom-right' });
+  ctx.queue.push(job.id);
+  ctx.processQueue();
+  return job;
+}
+
+function jobVideoAsset(db, jobId) {
+  return get(db, "SELECT * FROM assets WHERE job_id = ? AND kind = 'video' ORDER BY created_at ASC", jobId);
 }
 
 export function updateRunStatus(db, runId) {
@@ -370,14 +384,35 @@ export async function handleJobFinished(ctx, job) {
         selected_image_asset_id: assets[0]?.id || null,
         error: job.status === 'failed' || job.status === 'timeout' ? job.error : null
       });
+    } else if (job.type === 'video-delogo') {
+      const processed = jobVideoAsset(ctx.db, job.id);
+      const fields = {
+        status: 'video_done',
+        error: job.status === 'success' ? null : `Delogo failed, kept original video. ${job.error || ''}`.trim()
+      };
+      if (processed?.id) fields.video_asset_id = processed.id;
+      updateScene(ctx.db, job.scene_id, fields);
     } else if (job.type.startsWith('video-')) {
       const videos = sceneVideoAssets(ctx.db, job.scene_id);
-      updateScene(ctx.db, job.scene_id, {
-        status: job.status === 'success' || job.status === 'partial' ? 'video_done' : 'failed',
-        video_asset_id: videos[0]?.id || null,
-        error: job.status === 'failed' || job.status === 'timeout' ? job.error : null
-      });
+      const succeeded = job.status === 'success' || job.status === 'partial';
+      if (succeeded && input.autoDelogo && videos[0]?.path) {
+        updateScene(ctx.db, job.scene_id, {
+          status: 'delogo_queued',
+          video_asset_id: videos[0].id,
+          error: null
+        });
+        enqueueDelogo(ctx, job.run_id, job.scene_id, videos[0].path, input.delogoRegion);
+      } else {
+        updateScene(ctx.db, job.scene_id, {
+          status: succeeded ? 'video_done' : 'failed',
+          video_asset_id: videos[0]?.id || null,
+          error: succeeded ? null : job.error
+        });
+      }
     }
+  } else if (job.type.startsWith('video-') && job.type !== 'video-delogo' && job.type !== 'video-assemble' && input.autoDelogo && (job.status === 'success' || job.status === 'partial')) {
+    const source = jobVideoAsset(ctx.db, job.id);
+    if (source?.path) enqueueDelogo(ctx, job.run_id, null, source.path, input.delogoRegion);
   }
 
   updateRunStatus(ctx.db, job.run_id);
