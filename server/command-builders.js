@@ -34,6 +34,11 @@ function positiveInt(value) {
   return Number.isInteger(n) && n > 0;
 }
 
+function intOrZero(value) {
+  if (value === null || value === undefined || value === '') return false;
+  return positiveInt(value) || Number(value) === 0;
+}
+
 function addCommon(args, p, outDir, outputFlag = '--out-dir') {
   if (p.profile) args.push('--profile', p.profile);
   if (p.project) args.push('--project', p.project);
@@ -62,7 +67,7 @@ export function buildJobArgs(job) {
       const args = ['video', 't2v', p.prompt, '--model', p.model, '--aspect', p.aspect, '--count', String(p.count)];
       if (positiveInt(p.duration)) args.push('--duration', String(p.duration));
       if (p.resolution) args.push('--resolution', p.resolution);
-      if (positiveInt(p.maxCredits) || Number(p.maxCredits) === 0) args.push('--max-credits', String(p.maxCredits));
+      if (intOrZero(p.maxCredits)) args.push('--max-credits', String(p.maxCredits));
       return addCommon(args, p, outDir);
     }
     case 'video-i2v': {
@@ -70,7 +75,7 @@ export function buildJobArgs(job) {
       if (p.endFrame) args.splice(4, 0, '--end-frame', p.endFrame);
       if (positiveInt(p.duration)) args.push('--duration', String(p.duration));
       if (p.resolution) args.push('--resolution', p.resolution);
-      if (positiveInt(p.maxCredits) || Number(p.maxCredits) === 0) args.push('--max-credits', String(p.maxCredits));
+      if (intOrZero(p.maxCredits)) args.push('--max-credits', String(p.maxCredits));
       return addCommon(args, p, outDir);
     }
     case 'video-r2v': {
@@ -78,7 +83,7 @@ export function buildJobArgs(job) {
       for (const ref of p.refs || []) args.push('--ref', ref);
       if (positiveInt(p.duration)) args.push('--duration', String(p.duration));
       if (p.resolution) args.push('--resolution', p.resolution);
-      if (positiveInt(p.maxCredits) || Number(p.maxCredits) === 0) args.push('--max-credits', String(p.maxCredits));
+      if (intOrZero(p.maxCredits)) args.push('--max-credits', String(p.maxCredits));
       return addCommon(args, p, outDir);
     }
     case 'video-edit': {
@@ -86,7 +91,7 @@ export function buildJobArgs(job) {
       for (const ref of p.refs || []) args.push('--ref', ref);
       if (p.aspect) args.push('--aspect', p.aspect);
       if (p.resolution) args.push('--resolution', p.resolution);
-      if (positiveInt(p.maxCredits) || Number(p.maxCredits) === 0) args.push('--max-credits', String(p.maxCredits));
+      if (intOrZero(p.maxCredits)) args.push('--max-credits', String(p.maxCredits));
       return addCommon(args, p, outDir);
     }
     case 'video-extend': {
@@ -94,7 +99,7 @@ export function buildJobArgs(job) {
       for (const ref of p.refs || []) args.push('--ref', ref);
       if (positiveInt(p.duration)) args.push('--duration', String(p.duration));
       if (p.aspect) args.push('--aspect', p.aspect);
-      if (positiveInt(p.maxCredits) || Number(p.maxCredits) === 0) args.push('--max-credits', String(p.maxCredits));
+      if (intOrZero(p.maxCredits)) args.push('--max-credits', String(p.maxCredits));
       args.push('--yes');
       return addCommon(args, p, outDir);
     }
@@ -118,7 +123,7 @@ export function buildJobArgs(job) {
       if (p.srt) args.push('--srt', p.srt);
       if (p.language) args.push('--language', p.language);
       if (p.position) args.push('--position', p.position);
-      if (positiveInt(p.margin) || Number(p.margin) === 0) args.push('--margin', String(p.margin));
+      if (intOrZero(p.margin)) args.push('--margin', String(p.margin));
       if (positiveInt(p.fontSize)) args.push('--font-size', String(p.fontSize));
       if (p.boxOpacity !== undefined && p.boxOpacity !== null && p.boxOpacity !== '') args.push('--box-opacity', String(p.boxOpacity));
       args.push('--out-file', p.outFile, '--json');
