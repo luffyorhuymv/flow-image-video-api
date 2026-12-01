@@ -5,14 +5,26 @@
   "main": "flow_agent.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server.js"
+    "start": "node gflow_ui_server.js",
+    "ui": "node gflow_ui_server.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "axios": "^1.21.1",
     "express": "^4.22.3",
+    "multer": "2.5.0",
+    "nstbrowser-sdk-node": "^0.1.1",
     "playwright": "^1.65.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luffyorhuymv/flow-image-video-api.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luffyorhuymv/flow-image-video-api/issues"
+  },
+  "homepage": "https://github.com/luffyorhuymv/flow-image-video-api#readme"
 }

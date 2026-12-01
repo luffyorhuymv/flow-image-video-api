@@ -1,0 +1,497 @@
+const $ = (id) => document.getElementById(id);
+const state = {
+  token: localStorage.getItem('gflow-ui-token') || '',
+  workspace: null,
+  workspaces: [],
+  profiles: [],
+  assets: [],
+  templates: [],
+  runs: [],
+  selectedRun: null,
+  selectedAsset: null,
+  selectedJob: null,
+  selectedRefs: new Set(),
+  parsedScenes: [],
+  composer: 'generate'
+};
+
+const IMAGE_MODELS = ['nano2', 'nano21', 'nano-pro', 'nano2-lite', 'image4'];
+const VIDEO_MODELS = ['omni-1.2-flash', 'omni-flash', 'omni-1.2', 'veo-lite', 'veo-fast', 'veo-quality', 'veo-lite-lp'];
+const CREDIT_MODES = new Set(['video-t2v', 'video-i2v', 'video-r2v']);
+
+function esc(value = '') {
+  return String(value).replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+}
+
+function toast(message) {
+  const el = $('toast');
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (!(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  if (state.token) headers['x-api-key'] = state.token;
+  const response = await fetch(path, { ...options, headers });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401) $('authNotice').hidden = false;
+    throw new Error(data?.error?.message || `Request failed: ${response.status}`);
+  }
+  $('authNotice').hidden = true;
+  return data;
+}
+
+function statusPill(status) {
+  return `<span class="status status-${esc(status || 'draft')}">${esc(status || 'draft')}</span>`;
+}
+
+function fillSelect(select, values, selected) {
+  select.innerHTML = values.map((v) => `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(v)}</option>`).join('');
+}
+
+async function loadHealth() {
+  try {
+    const health = await api('/api/health');
+    const pill = $('healthPill');
+    pill.className = `pill ${health.ok ? 'pill-ok' : 'pill-bad'}`;
+    pill.textContent = health.ok ? `gflow ${health.gflowVersion}` : 'gflow unavailable';
+  } catch {
+    $('healthPill').className = 'pill pill-bad';
+    $('healthPill').textContent = 'API locked/offline';
+  }
+}
+
+async function loadProfiles() {
+  try {
+    const data = await api('/api/profiles');
+    state.profiles = data.profiles || [];
+    const names = state.profiles.map((p) => p.name || p.profile || p).filter(Boolean);
+    const old = localStorage.getItem('gflow-profile') || names[0];
+    $('profileSelect').innerHTML = names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+    if (names.includes(old)) $('profileSelect').value = old;
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function loadWorkspaces() {
+  const data = await api('/api/workspaces');
+  state.workspaces = data.workspaces || [];
+  if (!state.workspace && state.workspaces.length) state.workspace = state.workspaces[0];
+  if (state.workspace) {
+    const fresh = state.workspaces.find((w) => w.id === state.workspace.id);
+    state.workspace = fresh || null;
+  }
+  renderWorkspaces();
+  if (state.workspace) await Promise.all([loadAssets(), loadTemplates(), loadRuns()]);
+}
+
+async function ensureWorkspace() {
+  if (state.workspace) return state.workspace;
+  const data = await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: 'Default Studio' }) });
+  state.workspace = data.workspace;
+  await loadWorkspaces();
+  return state.workspace;
+}
+
+async function loadAssets() {
+  if (!state.workspace) return;
+  const data = await api(`/api/workspaces/${state.workspace.id}/assets`);
+  state.assets = data.assets || [];
+  renderAssets();
+  renderRefPicker();
+}
+
+async function loadTemplates() {
+  if (!state.workspace) return;
+  const data = await api(`/api/workspaces/${state.workspace.id}/templates`);
+  state.templates = data.templates || [];
+  renderTemplates();
+}
+
+async function loadRuns(selectLatest = false) {
+  if (!state.workspace) return;
+  const data = await api(`/api/runs?workspaceId=${encodeURIComponent(state.workspace.id)}`);
+  state.runs = data.runs || [];
+  renderRuns();
+  if (selectLatest && state.runs[0]) await selectRun(state.runs[0].id);
+  else if (state.selectedRun) await selectRun(state.selectedRun.id, true).catch(() => {});
+}
+
+function renderWorkspaces() {
+  $('workspaceList').innerHTML = state.workspaces.map((ws) => `
+    <button type="button" class="workspace-item ${ws.id === state.workspace?.id ? 'is-active' : ''}" data-workspace="${ws.id}">
+      <div class="item-title"><span>${esc(ws.name)}</span><span>${ws.asset_count || 0}</span></div>
+      <div class="item-sub">${ws.run_count || 0} runs</div>
+    </button>`).join('') || '<div class="empty">No workspace yet.</div>';
+}
+
+function assetThumb(asset) {
+  return asset.kind === 'video'
+    ? `<video src="${asset.url}" muted playsinline preload="metadata"></video>`
+    : `<img src="${asset.url}" alt="${esc(asset.name)}" loading="lazy">`;
+}
+
+function renderAssets() {
+  $('assetGrid').innerHTML = state.assets.map((asset) => `
+    <button type="button" class="asset-card ${state.selectedAsset?.id === asset.id ? 'is-selected' : ''}" data-asset="${asset.id}" title="${esc(asset.name)}">
+      ${assetThumb(asset)}<span class="asset-name">${esc(asset.name)}</span>
+    </button>`).join('') || '<div class="empty">No assets uploaded/generated yet.</div>';
+}
+
+function renderTemplates() {
+  $('templateList').innerHTML = state.templates.map((tpl) => `
+    <button type="button" class="template-item" data-template="${tpl.id}">
+      <div class="item-title">${esc(tpl.name)}</div><div class="item-sub">${esc(tpl.body.slice(0, 90))}</div>
+    </button>`).join('') || '<div class="empty">No templates.</div>';
+}
+
+function renderRefPicker() {
+  const images = state.assets.filter((a) => a.kind === 'image');
+  $('refPicker').innerHTML = images.map((asset) => `
+    <label class="ref-choice" title="${esc(asset.name)}"><img src="${asset.url}" alt=""><input type="checkbox" value="${asset.id}" ${state.selectedRefs.has(asset.id) ? 'checked' : ''}></label>
+  `).join('') || '<span class="hint">No image refs yet.</span>';
+}
+
+function selectedRefValues() {
+  return [...state.selectedRefs];
+}
+
+function currentModeFields() {
+  const mode = $('generationMode').value;
+  const isVideo = mode.startsWith('video-');
+  document.querySelectorAll('.video-only').forEach((el) => { el.style.display = isVideo ? '' : 'none'; });
+  $('creditAckWrap').hidden = !CREDIT_MODES.has(mode);
+  $('genAspect').innerHTML = isVideo
+    ? '<option value="16:9">16:9</option><option value="9:16">9:16</option>'
+    : '<option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="4:3">4:3</option><option value="3:4">3:4</option>';
+  fillSelect($('genModel'), isVideo ? VIDEO_MODELS : IMAGE_MODELS, isVideo ? 'omni-1.2-flash' : 'nano2');
+}
+
+async function createGenerationRun() {
+  await ensureWorkspace();
+  const mode = $('generationMode').value;
+  const prompts = $('genPrompt').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  const refs = selectedRefValues();
+  const input = {
+    mode,
+    prompt: prompts[0] || '',
+    prompts,
+    model: $('genModel').value,
+    aspect: $('genAspect').value,
+    count: Number($('genCount').value || 1),
+    duration: $('genDuration').value || null,
+    resolution: $('genResolution').value || null,
+    maxCredits: $('genMaxCredits').value === '' ? null : Number($('genMaxCredits').value),
+    refs,
+    initialFrame: mode === 'video-i2v' ? refs[0] : undefined,
+    endFrame: mode === 'video-i2v' ? refs[1] : undefined
+  };
+  if (mode === 'video-i2v') input.refs = [];
+  const settings = { profile: $('profileSelect').value };
+  if (CREDIT_MODES.has(mode) && !$('creditAck').checked) {
+    $('composerError').textContent = 'Confirm the credit warning first.';
+    return;
+  }
+  $('composerError').textContent = '';
+  const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ workspaceId: state.workspace.id, kind: 'generation', input, settings, idempotencyKey: crypto.randomUUID() }) });
+  toast('Run created and queued.');
+  await loadRuns();
+  await selectRun(data.run.id);
+}
+
+function renderSceneEditor() {
+  $('sceneEditor').innerHTML = state.parsedScenes.map((scene, i) => `
+    <article class="scene-card" data-scene-index="${i}">
+      <div class="scene-head"><input type="checkbox" data-scene-enabled ${scene.enabled !== false ? 'checked' : ''}><strong>${i + 1}. ${esc(scene.title || `Scene ${i + 1}`)}</strong><input data-scene-title value="${esc(scene.title || '')}" aria-label="Scene title"></div>
+      <div class="scene-fields">
+        <label>Image prompt<textarea data-scene-image>${esc(scene.image_prompt || scene.script_text || '')}</textarea></label>
+        <label>Video prompt<textarea data-scene-video>${esc(scene.video_prompt || scene.script_text || '')}</textarea></label>
+        <label>Duration<input data-scene-duration type="number" min="3" max="15" value="${scene.duration || ''}" placeholder="auto"></label>
+      </div>
+    </article>`).join('') || '<div class="empty">Parse a script to edit scenes.</div>';
+}
+
+function collectScenes() {
+  return [...document.querySelectorAll('[data-scene-index]')].map((card, index) => ({
+    idx: index + 1,
+    title: card.querySelector('[data-scene-title]').value.trim(),
+    script_text: state.parsedScenes[index]?.script_text || '',
+    image_prompt: card.querySelector('[data-scene-image]').value.trim(),
+    video_prompt: card.querySelector('[data-scene-video]').value.trim(),
+    duration: card.querySelector('[data-scene-duration]').value || null,
+    enabled: card.querySelector('[data-scene-enabled]').checked,
+    references: []
+  })).filter((scene) => scene.enabled && (scene.image_prompt || scene.video_prompt));
+}
+
+async function parseStoryboard(mode) {
+  const script = $('scriptInput').value.trim();
+  if (!script) return toast('Paste a script first.');
+  $('parseStatus').textContent = 'Parsing…';
+  try {
+    const data = await api('/api/storyboard/parse', { method: 'POST', body: JSON.stringify({ script, mode }) });
+    state.parsedScenes = data.scenes || [];
+    renderSceneEditor();
+    $('parseStatus').textContent = `${state.parsedScenes.length} scenes${data.warnings?.length ? ` • ${data.warnings.join(' ')}` : ''}`;
+  } catch (error) {
+    $('parseStatus').textContent = error.message;
+  }
+}
+
+async function createStoryboardRun() {
+  await ensureWorkspace();
+  const scenes = collectScenes();
+  if (!scenes.length) return toast('No enabled scenes.');
+  if (!$('storyCreditAck').checked) return toast('Confirm the video-stage credit warning.');
+  const input = {
+    mode: 'storyboard',
+    storyboardMode: $('storyboardMode').value,
+    scenes,
+    imageModel: $('storyImageModel').value,
+    videoModel: $('storyVideoModel').value,
+    aspect: $('storyAspect').value,
+    imageCount: Number($('storyImageCount').value || 1),
+    maxCredits: $('storyMaxCredits').value === '' ? null : Number($('storyMaxCredits').value)
+  };
+  const settings = { profile: $('profileSelect').value, aspect: input.aspect };
+  const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ workspaceId: state.workspace.id, kind: 'storyboard', input, settings, idempotencyKey: crypto.randomUUID() }) });
+  await api(`/api/runs/${data.run.id}/submit`, { method: 'POST', body: '{}' });
+  toast('Storyboard image stage queued.');
+  await loadRuns();
+  await selectRun(data.run.id);
+}
+
+function renderRuns() {
+  $('runsList').innerHTML = state.runs.map((run) => `
+    <button type="button" class="run-item ${state.selectedRun?.id === run.id ? 'is-active' : ''}" data-run="${run.id}">
+      <div class="item-title"><span>${esc(run.kind)} ${statusPill(run.status)}</span><span class="item-sub">${new Date(run.created_at).toLocaleTimeString()}</span></div>
+      <div class="item-sub">${esc(run.mode || '')} • ${esc(run.id.slice(0, 8))}</div>
+    </button>`).join('') || '<div class="empty">No runs yet.</div>';
+}
+
+async function selectRun(id, silent = false) {
+  const data = await api(`/api/runs/${id}`);
+  state.selectedRun = data.run;
+  renderRuns();
+  renderRunDetail(data.run);
+  if (!silent) $('runDetail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function renderRunDetail(run) {
+  const controls = [];
+  if (run.status === 'awaiting_review') controls.push('<button class="button button-primary" data-run-action="continue">Continue video stage</button>');
+  if (['queued', 'running', 'awaiting_review'].includes(run.status)) controls.push('<button class="button button-danger" data-run-action="stop">Stop queued work</button>');
+  if (run.scenes?.some((s) => s.videos?.length)) controls.push('<button class="button button-secondary" data-run-action="assemble">Assemble successful scenes</button>');
+
+  const scenesHtml = (run.scenes || []).map((scene) => `
+    <section class="scene-output">
+      <div class="item-title"><span>${scene.idx}. ${esc(scene.title)}</span>${statusPill(scene.status)}</div>
+      ${scene.error ? `<p class="form-error">${esc(scene.error)}</p>` : ''}
+      <div class="media-grid">${(scene.images || []).map((a) => mediaCard(a, scene)).join('')}${(scene.videos || []).map((a) => mediaCard(a, scene)).join('')}</div>
+    </section>`).join('');
+
+  const jobsHtml = (run.jobs || []).map((job) => `
+    <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id)} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('');
+
+  $('runDetail').innerHTML = `
+    <div class="item-title"><span>Run ${esc(run.id.slice(0, 8))}</span>${statusPill(run.status)}</div>
+    <div class="item-sub">${esc(run.kind)} • ${new Date(run.created_at).toLocaleString()}</div>
+    <div class="action-row">${controls.join('')}</div>
+    ${scenesHtml || ''}
+    <h3 style="margin-top:14px">Jobs</h3>${jobsHtml || '<div class="empty">No jobs.</div>'}`;
+}
+
+function mediaCard(asset, scene = null) {
+  const select = scene && asset.kind === 'image' ? `<button class="mini-btn" data-select-image="${scene.id}:${asset.id}">Use</button>` : '';
+  return `<div class="media-card"><button type="button" class="asset-card" data-asset="${asset.id}">${assetThumb(asset)}<span class="asset-name">${esc(asset.name)}</span></button><div class="media-actions">${select}</div></div>`;
+}
+
+async function loadQueue() {
+  try {
+    const data = await api('/api/jobs');
+    $('queueList').innerHTML = (data.jobs || []).slice(0, 12).map((job) => `
+      <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id.slice(0, 8))} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('') || '<div class="empty">Queue empty.</div>';
+  } catch {}
+}
+
+function renderInspector() {
+  const box = $('inspector');
+  const asset = state.selectedAsset;
+  const job = state.selectedJob;
+  if (asset) {
+    box.innerHTML = `
+      ${asset.kind === 'video' ? `<video class="preview-media" src="${asset.url}" controls playsinline></video>` : `<img class="preview-media" src="${asset.url}" alt="${esc(asset.name)}">`}
+      <ul class="meta-list"><li>Name<code>${esc(asset.name)}</code></li><li>Kind<code>${esc(asset.kind)} / ${esc(asset.origin)}</code></li><li>Media ID<code>${esc(asset.media_id || '—')}</code></li><li>Project<code>${esc(asset.flow_project_id || '—')}</code></li><li>Size<code>${Math.round((asset.size || 0) / 1024)} KB</code></li></ul>
+      <div class="inspector-actions">
+        ${asset.kind === 'image' ? `<select id="imageScale"><option value="2k">Upscale 2K</option><option value="4k">Upscale 4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-image">Upscale image</button>` : ''}
+        ${asset.kind === 'video' ? `<select id="videoScale"><option value="1080p">1080p</option><option value="720p">720p</option><option value="270p">270p GIF</option><option value="4k">4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-video">Upscale/export</button><textarea id="videoActionPrompt" rows="3" placeholder="Edit/extend prompt"></textarea><button class="button button-secondary" data-asset-action="edit-video">Edit video</button><button class="button button-secondary" data-asset-action="extend-video">Extend video</button><button class="button button-secondary" data-asset-action="captions">Burn captions (local)</button>` : ''}
+      </div>`;
+    return;
+  }
+  if (job) {
+    box.innerHTML = `
+      <div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div>
+      <ul class="meta-list"><li>Job<code>${esc(job.id)}</code></li><li>Run<code>${esc(job.runId || '—')}</code></li><li>Exit<code>${job.exitCode ?? '—'}</code></li></ul>
+      ${job.error ? `<p class="form-error">${esc(job.error)}</p>` : ''}
+      <div class="media-grid">${(job.files || []).map((f) => `<div class="media-card">${f.kind === 'video' ? `<video src="${f.url}" controls></video>` : `<img src="${f.url}" alt="">`}<span class="asset-name">${esc(f.name)}</span></div>`).join('')}</div>
+      <h3>stdout</h3><pre class="job-log">${esc(job.stdoutTail || '')}</pre><h3>stderr</h3><pre class="job-log">${esc(job.stderrTail || '')}</pre>`;
+    return;
+  }
+  box.innerHTML = '<div class="empty"><h3>No selection</h3><p>Choose an asset or job to inspect.</p></div>';
+}
+
+async function inspectAsset(id) {
+  state.selectedJob = null;
+  state.selectedAsset = state.assets.find((a) => a.id === id) || null;
+  if (!state.selectedAsset) {
+    const run = state.selectedRun;
+    state.selectedAsset = run?.scenes?.flatMap((s) => [...(s.images || []), ...(s.videos || [])]).find((a) => a.id === id) || null;
+  }
+  renderAssets();
+  renderInspector();
+}
+
+async function inspectJob(id) {
+  const data = await api(`/api/jobs/${id}`);
+  state.selectedAsset = null;
+  state.selectedJob = data.job;
+  renderInspector();
+}
+
+async function assetAction(action) {
+  const asset = state.selectedAsset;
+  if (!asset) return;
+  const settings = {};
+  if (action === 'upscale-image') settings.scale = $('imageScale')?.value;
+  if (action === 'upscale-video') settings.scale = $('videoScale')?.value;
+  if (action === 'edit-video' || action === 'extend-video') settings.prompt = $('videoActionPrompt')?.value.trim();
+  const creditActions = new Set(['upscale-video', 'edit-video', 'extend-video']);
+  const credit = creditActions.has(action) || settings.scale === '4k';
+  if (credit && !confirm('This action may spend Flow/Veo credits. Continue?')) return;
+  const data = await api(`/api/assets/${asset.id}/actions`, {
+    method: 'POST',
+    body: JSON.stringify({ action, profile: $('profileSelect').value, acknowledgeCredits: true, settings })
+  });
+  state.selectedJob = data.job;
+  state.selectedAsset = null;
+  renderInspector();
+  await loadQueue();
+}
+
+function bindEvents() {
+  $('tokenForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.token = $('tokenInput').value.trim();
+    localStorage.setItem('gflow-ui-token', state.token);
+    initData();
+  });
+  $('profileSelect').addEventListener('change', () => localStorage.setItem('gflow-profile', $('profileSelect').value));
+  $('newWorkspaceBtn').addEventListener('click', () => { $('workspaceForm').hidden = !$('workspaceForm').hidden; $('workspaceName').focus(); });
+  $('workspaceForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: $('workspaceName').value.trim() }) });
+    state.workspace = data.workspace;
+    $('workspaceForm').hidden = true;
+    await loadWorkspaces();
+  });
+  document.addEventListener('click', async (e) => {
+    const wsBtn = e.target.closest('[data-workspace]');
+    if (wsBtn) {
+      state.workspace = state.workspaces.find((w) => w.id === wsBtn.dataset.workspace);
+      state.selectedRun = null;
+      state.selectedRefs.clear();
+      renderWorkspaces();
+      await Promise.all([loadAssets(), loadTemplates(), loadRuns()]);
+    }
+    const assetBtn = e.target.closest('[data-asset]');
+    if (assetBtn) await inspectAsset(assetBtn.dataset.asset);
+    const jobBtn = e.target.closest('[data-job]');
+    if (jobBtn) await inspectJob(jobBtn.dataset.job);
+    const runBtn = e.target.closest('[data-run]');
+    if (runBtn) await selectRun(runBtn.dataset.run);
+    const tplBtn = e.target.closest('[data-template]');
+    if (tplBtn) {
+      const tpl = state.templates.find((t) => t.id === tplBtn.dataset.template);
+      if (tpl) $('genPrompt').value = tpl.body;
+    }
+    const actionBtn = e.target.closest('[data-asset-action]');
+    if (actionBtn) await assetAction(actionBtn.dataset.assetAction);
+    const runAction = e.target.closest('[data-run-action]');
+    if (runAction) {
+      const id = state.selectedRun?.id;
+      if (!id) return;
+      const action = runAction.dataset.runAction;
+      if (action === 'assemble') await api(`/api/runs/${id}/assemble`, { method: 'POST', body: '{}' });
+      else await api(`/api/runs/${id}/${action}`, { method: 'POST', body: '{}' });
+      await selectRun(id, true);
+    }
+    const selectImage = e.target.closest('[data-select-image]');
+    if (selectImage) {
+      const [sceneId, assetId] = selectImage.dataset.selectImage.split(':');
+      await api(`/api/scenes/${sceneId}/select-image`, { method: 'POST', body: JSON.stringify({ assetId }) });
+      if (state.selectedRun) await selectRun(state.selectedRun.id, true);
+    }
+  });
+  document.addEventListener('change', (e) => {
+    const ref = e.target.closest('.ref-choice input');
+    if (ref) ref.checked ? state.selectedRefs.add(ref.value) : state.selectedRefs.delete(ref.value);
+  });
+  $('assetUpload').addEventListener('change', async () => {
+    if (!state.workspace || !$('assetUpload').files.length) return;
+    const form = new FormData();
+    for (const file of $('assetUpload').files) form.append('files', file);
+    await api(`/api/workspaces/${state.workspace.id}/assets`, { method: 'POST', body: form });
+    $('assetUpload').value = '';
+    await loadAssets();
+  });
+  $('saveTemplateBtn').addEventListener('click', async () => {
+    const body = $('genPrompt').value.trim();
+    const name = prompt('Template name');
+    if (!body || !name || !state.workspace) return;
+    await api(`/api/workspaces/${state.workspace.id}/templates`, { method: 'POST', body: JSON.stringify({ name, body }) });
+    await loadTemplates();
+  });
+  $('generateTab').addEventListener('click', () => setComposer('generate'));
+  $('storyboardTab').addEventListener('click', () => setComposer('storyboard'));
+  $('generationMode').addEventListener('change', currentModeFields);
+  $('generateBtn').addEventListener('click', () => createGenerationRun().catch((e) => { $('composerError').textContent = e.message; }));
+  $('parseStructuredBtn').addEventListener('click', () => parseStoryboard('structured'));
+  $('parseAiBtn').addEventListener('click', () => parseStoryboard('ai'));
+  $('createStoryboardBtn').addEventListener('click', () => createStoryboardRun().catch((e) => toast(e.message)));
+  $('refreshRunsBtn').addEventListener('click', () => loadRuns());
+  $('clearSelectionBtn').addEventListener('click', () => { state.selectedAsset = null; state.selectedJob = null; renderAssets(); renderInspector(); });
+}
+
+function setComposer(mode) {
+  state.composer = mode;
+  $('generateTab').classList.toggle('is-active', mode === 'generate');
+  $('storyboardTab').classList.toggle('is-active', mode === 'storyboard');
+  $('generatePanel').hidden = mode !== 'generate';
+  $('storyboardPanel').hidden = mode !== 'storyboard';
+}
+
+async function initData() {
+  await loadHealth();
+  await loadProfiles();
+  await loadWorkspaces();
+  await loadQueue();
+}
+
+function init() {
+  $('tokenInput').value = state.token;
+  fillSelect($('storyImageModel'), IMAGE_MODELS, 'nano2');
+  fillSelect($('storyVideoModel'), VIDEO_MODELS, 'omni-1.2-flash');
+  bindEvents();
+  currentModeFields();
+  renderSceneEditor();
+  renderInspector();
+  initData().catch((e) => toast(e.message));
+  setInterval(() => { loadQueue(); if (state.workspace) loadRuns(); }, 3500);
+}
+
+init();
