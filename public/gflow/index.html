@@ -12,76 +12,76 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M7 7h18v5H12v8h9v5H7V7Z"/><path d="M19 13h6v12h-6V13Z" class="mark-alt"/></svg></div>
-        <div><h1>gFlow Studio</h1><p>Image • video • storyboard pipeline</p></div>
+        <div><h1>gFlow Studio</h1><p>Tạo ảnh • tạo video • kịch bản nhiều cảnh</p></div>
       </div>
       <div class="topbar-actions">
-        <span id="healthPill" class="pill pill-muted">checking CLI</span>
-        <select id="profileSelect" class="top-select" aria-label="gflow profile"></select>
-        <form id="tokenForm" class="token-form"><label for="tokenInput">API token</label><input id="tokenInput" type="password" autocomplete="off" placeholder="Tailscale auth"><button class="button button-secondary" type="submit">Save</button></form>
+        <span id="healthPill" class="pill pill-muted">đang kiểm tra CLI</span>
+        <select id="profileSelect" class="top-select" aria-label="hồ sơ gflow"></select>
+        <form id="tokenForm" class="token-form"><label for="tokenInput">API token</label><input id="tokenInput" type="password" autocomplete="off" placeholder="token Tailscale"><button class="button button-secondary" type="submit">Lưu</button></form>
       </div>
     </header>
 
-    <div id="authNotice" class="notice" hidden>API đang yêu cầu token. Nhập token đúng rồi Save.</div>
+    <div id="authNotice" class="notice" hidden>API đang yêu cầu token. Nhập token đúng rồi bấm Lưu.</div>
 
     <main class="workbench">
       <aside class="rail rail-left">
         <section class="panel">
-          <div class="panel-head"><div><h2>Workspaces</h2><p>Persistent projects + refs</p></div><button id="newWorkspaceBtn" class="mini-btn" type="button">New</button></div>
+          <div class="panel-head"><div><h2>Không gian làm việc</h2><p>Dự án và tài nguyên lưu lâu dài</p></div><button id="newWorkspaceBtn" class="mini-btn" type="button">Mới</button></div>
           <div id="workspaceList" class="workspace-list"></div>
-          <form id="workspaceForm" class="stack-form" hidden><input id="workspaceName" maxlength="120" placeholder="Workspace name" required><button class="button button-primary" type="submit">Create workspace</button></form>
+          <form id="workspaceForm" class="stack-form" hidden><input id="workspaceName" maxlength="120" placeholder="Tên workspace" required><button class="button button-primary" type="submit">Tạo workspace</button></form>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><div><h2>Reference assets</h2><p>Upload reusable images</p></div><label class="mini-btn file-btn">Upload<input id="assetUpload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden></label></div>
+          <div class="panel-head"><div><h2>Ảnh tham chiếu</h2><p>Tải ảnh dùng lại cho generation</p></div><label class="mini-btn file-btn">Tải lên<input id="assetUpload" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden></label></div>
           <div id="assetGrid" class="asset-grid"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><div><h2>Prompt templates</h2><p>Saved in workspace</p></div><button id="saveTemplateBtn" class="mini-btn" type="button">Save current</button></div>
+          <div class="panel-head"><div><h2>Mẫu prompt</h2><p>Lưu trong workspace</p></div><button id="saveTemplateBtn" class="mini-btn" type="button">Lưu prompt</button></div>
           <div id="templateList" class="template-list"></div>
         </section>
       </aside>
 
       <section class="center-stage">
         <section class="panel composer-panel">
-          <div class="panel-head composer-head"><div><h2>Composer</h2><p>Direct generation or scripted pipeline</p></div><div class="mode-tabs" role="tablist"><button id="generateTab" class="tab is-active" type="button" data-composer="generate">Generate</button><button id="storyboardTab" class="tab" type="button" data-composer="storyboard">Storyboard</button></div></div>
+          <div class="panel-head composer-head"><div><h2>Bảng tạo</h2><p>Tạo trực tiếp hoặc pipeline theo kịch bản</p></div><div class="mode-tabs" role="tablist"><button id="generateTab" class="tab is-active" type="button" data-composer="generate">Tạo media</button><button id="storyboardTab" class="tab" type="button" data-composer="storyboard">Kịch bản</button></div></div>
 
           <div id="generatePanel">
             <div class="composer-grid">
-              <label>Mode<select id="generationMode"><option value="image-t2i">Text → Image</option><option value="image-i2i">Image → Image</option><option value="video-t2v">Text → Video</option><option value="video-i2v">Image → Video</option><option value="video-r2v">Reference → Video</option></select></label>
+              <label>Chế độ<select id="generationMode"><option value="image-t2i">Chữ → Ảnh</option><option value="image-i2i">Ảnh → Ảnh</option><option value="video-t2v">Chữ → Video</option><option value="video-i2v">Ảnh → Video</option><option value="video-r2v">Tham chiếu → Video</option></select></label>
               <label>Model<select id="genModel"></select></label>
-              <label>Aspect<select id="genAspect"><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="4:3">4:3</option><option value="3:4">3:4</option></select></label>
-              <label>Count<input id="genCount" type="number" min="1" max="4" value="1"></label>
-              <label class="video-only">Duration<select id="genDuration"><option value="">Auto</option><option value="4">4s</option><option value="6">6s</option><option value="8">8s</option><option value="10">10s</option><option value="15">15s</option></select></label>
-              <label class="video-only">Resolution<select id="genResolution"><option value="">Auto</option><option value="360p">360p</option><option value="720p">720p</option></select></label>
-              <label class="video-only">Max credits<input id="genMaxCredits" type="number" min="0" max="1000" placeholder="optional"></label>
+              <label>Tỷ lệ<select id="genAspect"><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="4:3">4:3</option><option value="3:4">3:4</option></select></label>
+              <label>Số lượng<input id="genCount" type="number" min="1" max="4" value="1"></label>
+              <label class="video-only">Thời lượng<select id="genDuration"><option value="">Tự động</option><option value="4">4 giây</option><option value="6">6 giây</option><option value="8">8 giây</option><option value="10">10 giây</option><option value="15">15 giây</option></select></label>
+              <label class="video-only">Độ phân giải<select id="genResolution"><option value="">Tự động</option><option value="360p">360p</option><option value="720p">720p</option></select></label>
+              <label class="video-only">Giới hạn credits<input id="genMaxCredits" type="number" min="0" max="1000" placeholder="không bắt buộc"></label>
             </div>
-            <label class="field-label">Prompt(s)<textarea id="genPrompt" rows="5" maxlength="20000" placeholder="One prompt per line for batch"></textarea></label>
-            <p class="hint">Refs are selected below. Image→Video uses selected image #1 as initial frame and #2 as optional end frame.</p>
+            <label class="field-label">Prompt<textarea id="genPrompt" rows="5" maxlength="20000" placeholder="Mỗi dòng là một prompt nếu muốn batch"></textarea></label>
+            <p class="hint">Chọn ảnh tham chiếu bên dưới. Với Ảnh → Video, ảnh được chọn thứ nhất là initial frame và ảnh thứ hai là end frame.</p>
             <div id="refPicker" class="ref-picker"></div>
-            <label id="creditAckWrap" class="check-line" hidden><input id="creditAck" type="checkbox"> I understand this may spend Flow/Veo credits.</label>
-            <div class="action-row"><button id="generateBtn" class="button button-primary" type="button">Create run</button><span id="composerError" class="form-error"></span></div>
+            <label id="creditAckWrap" class="check-line" hidden><input id="creditAck" type="checkbox"> Tôi hiểu thao tác này có thể tiêu Flow/Veo credits.</label>
+            <div class="action-row"><button id="generateBtn" class="button button-primary" type="button">Tạo run</button><span id="composerError" class="form-error"></span></div>
           </div>
 
           <div id="storyboardPanel" hidden>
-            <label class="field-label">Script<textarea id="scriptInput" rows="7" placeholder="Scene 1: ...&#10;Scene 2: ...&#10;&#10;Or use blank-line separated paragraphs"></textarea></label>
-            <div class="action-row"><button id="parseStructuredBtn" class="button button-secondary" type="button">Parse structured</button><button id="parseAiBtn" class="button button-secondary" type="button">Parse with AI</button><span id="parseStatus" class="hint"></span></div>
+            <label class="field-label">Kịch bản<textarea id="scriptInput" rows="7" placeholder="Cảnh 1: ...&#10;Cảnh 2: ...&#10;&#10;Hoặc mỗi đoạn cách nhau một dòng trống"></textarea></label>
+            <div class="action-row"><button id="parseStructuredBtn" class="button button-secondary" type="button">Tách cảnh</button><button id="parseAiBtn" class="button button-secondary" type="button">Tách bằng AI</button><span id="parseStatus" class="hint"></span></div>
             <div id="sceneEditor" class="scene-editor"></div>
             <div class="composer-grid storyboard-settings">
-              <label>Storyboard mode<select id="storyboardMode"><option value="review">Review before video</option><option value="auto">Auto continue</option></select></label>
-              <label>Image model<select id="storyImageModel"></select></label>
-              <label>Video model<select id="storyVideoModel"></select></label>
-              <label>Aspect<select id="storyAspect"><option value="16:9">16:9</option><option value="9:16">9:16</option></select></label>
-              <label>Image count<input id="storyImageCount" type="number" min="1" max="4" value="1"></label>
-              <label>Max credits<input id="storyMaxCredits" type="number" min="0" max="1000" placeholder="optional"></label>
+              <label>Chế độ pipeline<select id="storyboardMode"><option value="review">Xem ảnh trước khi tạo video</option><option value="auto">Tự động tiếp tục</option></select></label>
+              <label>Model ảnh<select id="storyImageModel"></select></label>
+              <label>Model video<select id="storyVideoModel"></select></label>
+              <label>Tỷ lệ<select id="storyAspect"><option value="16:9">16:9</option><option value="9:16">9:16</option></select></label>
+              <label>Ảnh/cảnh<input id="storyImageCount" type="number" min="1" max="4" value="1"></label>
+              <label>Giới hạn credits<input id="storyMaxCredits" type="number" min="0" max="1000" placeholder="không bắt buộc"></label>
             </div>
-            <label class="check-line"><input id="storyCreditAck" type="checkbox"> I understand the video stage may spend Flow/Veo credits.</label>
-            <div class="action-row"><button id="createStoryboardBtn" class="button button-primary" type="button">Create storyboard run</button></div>
+            <label class="check-line"><input id="storyCreditAck" type="checkbox"> Tôi hiểu giai đoạn video có thể tiêu Flow/Veo credits.</label>
+            <div class="action-row"><button id="createStoryboardBtn" class="button button-primary" type="button">Tạo run kịch bản</button></div>
           </div>
         </section>
 
         <section class="panel runs-panel">
-          <div class="panel-head"><div><h2>Runs</h2><p>Auto-created batches and storyboards</p></div><button id="refreshRunsBtn" class="mini-btn" type="button">Refresh</button></div>
+          <div class="panel-head"><div><h2>Lượt chạy</h2><p>Các batch và kịch bản đã tạo</p></div><button id="refreshRunsBtn" class="mini-btn" type="button">Làm mới</button></div>
           <div id="runsList" class="runs-list"></div>
           <div id="runDetail" class="run-detail"></div>
         </section>
@@ -89,11 +89,11 @@
 
       <aside class="rail rail-right">
         <section class="panel inspector-panel">
-          <div class="panel-head"><div><h2>Inspector</h2><p>Selected asset / job</p></div><button id="clearSelectionBtn" class="mini-btn" type="button">Clear</button></div>
-          <div id="inspector" class="inspector"><div class="empty"><h3>No selection</h3><p>Choose an asset or job to inspect.</p></div></div>
+          <div class="panel-head"><div><h2>Chi tiết</h2><p>Asset hoặc job đang chọn</p></div><button id="clearSelectionBtn" class="mini-btn" type="button">Bỏ chọn</button></div>
+          <div id="inspector" class="inspector"><div class="empty"><h3>Chưa chọn gì</h3><p>Chọn một asset hoặc job để xem chi tiết.</p></div></div>
         </section>
         <section class="panel">
-          <div class="panel-head"><div><h2>Queue</h2><p>One gflow job at a time</p></div></div>
+          <div class="panel-head"><div><h2>Hàng đợi</h2><p>Chạy một job gflow mỗi lần</p></div></div>
           <div id="queueList" class="queue-list"></div>
         </section>
       </aside>

@@ -39,14 +39,40 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401) $('authNotice').hidden = false;
-    throw new Error(data?.error?.message || `Request failed: ${response.status}`);
+    throw new Error(data?.error?.message || `Yêu cầu thất bại: ${response.status}`);
   }
   $('authNotice').hidden = true;
   return data;
 }
 
+const STATUS_LABELS = {
+  draft: 'nháp', queued: 'đang chờ', running: 'đang chạy', success: 'thành công',
+  partial: 'một phần', failed: 'lỗi', timeout: 'quá giờ', awaiting_review: 'chờ duyệt',
+  image_queued: 'chờ ảnh', image_running: 'đang tạo ảnh', image_done: 'ảnh xong',
+  video_queued: 'chờ video', video_running: 'đang tạo video', video_done: 'video xong',
+  assembling: 'đang ghép', stopped: 'đã dừng', skipped: 'bỏ qua', interrupted: 'gián đoạn'
+};
+const TYPE_LABELS = {
+  generation: 'tạo media', storyboard: 'kịch bản',
+  'image-t2i': 'Chữ → Ảnh', 'image-i2i': 'Ảnh → Ảnh',
+  'video-t2v': 'Chữ → Video', 'video-i2v': 'Ảnh → Video', 'video-r2v': 'Tham chiếu → Video',
+  'image-upscale': 'Upscale ảnh', 'video-upscale': 'Upscale video',
+  'video-edit': 'Sửa video', 'video-extend': 'Nối video',
+  'video-captions': 'Gắn captions', 'video-assemble': 'Ghép video'
+};
+const ORIGIN_LABELS = { upload: 'tải lên', generated: 'đã tạo', processed: 'đã xử lý' };
+
 function statusPill(status) {
-  return `<span class="status status-${esc(status || 'draft')}">${esc(status || 'draft')}</span>`;
+  const key = status || 'draft';
+  return `<span class="status status-${esc(key)}">${esc(STATUS_LABELS[key] || key)}</span>`;
+}
+
+function typeLabel(type) {
+  return TYPE_LABELS[type] || type || '—';
+}
+
+function originLabel(origin) {
+  return ORIGIN_LABELS[origin] || origin || '—';
 }
 
 function fillSelect(select, values, selected) {
@@ -58,10 +84,10 @@ async function loadHealth() {
     const health = await api('/api/health');
     const pill = $('healthPill');
     pill.className = `pill ${health.ok ? 'pill-ok' : 'pill-bad'}`;
-    pill.textContent = health.ok ? `gflow ${health.gflowVersion}` : 'gflow unavailable';
+    pill.textContent = health.ok ? `gflow ${health.gflowVersion}` : 'gflow không khả dụng';
   } catch {
     $('healthPill').className = 'pill pill-bad';
-    $('healthPill').textContent = 'API locked/offline';
+    $('healthPill').textContent = 'API bị khóa/ngoại tuyến';
   }
 }
 
@@ -92,7 +118,7 @@ async function loadWorkspaces() {
 
 async function ensureWorkspace() {
   if (state.workspace) return state.workspace;
-  const data = await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: 'Default Studio' }) });
+  const data = await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: 'Studio mặc định' }) });
   state.workspace = data.workspace;
   await loadWorkspaces();
   return state.workspace;
@@ -126,8 +152,8 @@ function renderWorkspaces() {
   $('workspaceList').innerHTML = state.workspaces.map((ws) => `
     <button type="button" class="workspace-item ${ws.id === state.workspace?.id ? 'is-active' : ''}" data-workspace="${ws.id}">
       <div class="item-title"><span>${esc(ws.name)}</span><span>${ws.asset_count || 0}</span></div>
-      <div class="item-sub">${ws.run_count || 0} runs</div>
-    </button>`).join('') || '<div class="empty">No workspace yet.</div>';
+      <div class="item-sub">${ws.run_count || 0} lượt chạy</div>
+    </button>`).join('') || '<div class="empty">Chưa có workspace.</div>';
 }
 
 function assetThumb(asset) {
@@ -140,21 +166,21 @@ function renderAssets() {
   $('assetGrid').innerHTML = state.assets.map((asset) => `
     <button type="button" class="asset-card ${state.selectedAsset?.id === asset.id ? 'is-selected' : ''}" data-asset="${asset.id}" title="${esc(asset.name)}">
       ${assetThumb(asset)}<span class="asset-name">${esc(asset.name)}</span>
-    </button>`).join('') || '<div class="empty">No assets uploaded/generated yet.</div>';
+    </button>`).join('') || '<div class="empty">Chưa có asset tải lên hoặc tạo ra.</div>';
 }
 
 function renderTemplates() {
   $('templateList').innerHTML = state.templates.map((tpl) => `
     <button type="button" class="template-item" data-template="${tpl.id}">
       <div class="item-title">${esc(tpl.name)}</div><div class="item-sub">${esc(tpl.body.slice(0, 90))}</div>
-    </button>`).join('') || '<div class="empty">No templates.</div>';
+    </button>`).join('') || '<div class="empty">Chưa có mẫu prompt.</div>';
 }
 
 function renderRefPicker() {
   const images = state.assets.filter((a) => a.kind === 'image');
   $('refPicker').innerHTML = images.map((asset) => `
     <label class="ref-choice" title="${esc(asset.name)}"><img src="${asset.url}" alt=""><input type="checkbox" value="${asset.id}" ${state.selectedRefs.has(asset.id) ? 'checked' : ''}></label>
-  `).join('') || '<span class="hint">No image refs yet.</span>';
+  `).join('') || '<span class="hint">Chưa có ảnh tham chiếu.</span>';
 }
 
 function selectedRefValues() {
@@ -194,12 +220,12 @@ async function createGenerationRun() {
   if (mode === 'video-i2v') input.refs = [];
   const settings = { profile: $('profileSelect').value };
   if (CREDIT_MODES.has(mode) && !$('creditAck').checked) {
-    $('composerError').textContent = 'Confirm the credit warning first.';
+    $('composerError').textContent = 'Hãy xác nhận cảnh báo credits trước.';
     return;
   }
   $('composerError').textContent = '';
   const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ workspaceId: state.workspace.id, kind: 'generation', input, settings, idempotencyKey: crypto.randomUUID() }) });
-  toast('Run created and queued.');
+  toast('Đã tạo run và đưa vào hàng đợi.');
   await loadRuns();
   await selectRun(data.run.id);
 }
@@ -207,13 +233,13 @@ async function createGenerationRun() {
 function renderSceneEditor() {
   $('sceneEditor').innerHTML = state.parsedScenes.map((scene, i) => `
     <article class="scene-card" data-scene-index="${i}">
-      <div class="scene-head"><input type="checkbox" data-scene-enabled ${scene.enabled !== false ? 'checked' : ''}><strong>${i + 1}. ${esc(scene.title || `Scene ${i + 1}`)}</strong><input data-scene-title value="${esc(scene.title || '')}" aria-label="Scene title"></div>
+      <div class="scene-head"><input type="checkbox" data-scene-enabled ${scene.enabled !== false ? 'checked' : ''}><strong>${i + 1}. ${esc(scene.title || `Cảnh ${i + 1}`)}</strong><input data-scene-title value="${esc(scene.title || '')}" aria-label="Tên cảnh"></div>
       <div class="scene-fields">
-        <label>Image prompt<textarea data-scene-image>${esc(scene.image_prompt || scene.script_text || '')}</textarea></label>
-        <label>Video prompt<textarea data-scene-video>${esc(scene.video_prompt || scene.script_text || '')}</textarea></label>
-        <label>Duration<input data-scene-duration type="number" min="3" max="15" value="${scene.duration || ''}" placeholder="auto"></label>
+        <label>Prompt ảnh<textarea data-scene-image>${esc(scene.image_prompt || scene.script_text || '')}</textarea></label>
+        <label>Prompt video<textarea data-scene-video>${esc(scene.video_prompt || scene.script_text || '')}</textarea></label>
+        <label>Thời lượng<input data-scene-duration type="number" min="3" max="15" value="${scene.duration || ''}" placeholder="tự động"></label>
       </div>
-    </article>`).join('') || '<div class="empty">Parse a script to edit scenes.</div>';
+    </article>`).join('') || '<div class="empty">Tách kịch bản để chỉnh các cảnh.</div>';
 }
 
 function collectScenes() {
@@ -231,13 +257,13 @@ function collectScenes() {
 
 async function parseStoryboard(mode) {
   const script = $('scriptInput').value.trim();
-  if (!script) return toast('Paste a script first.');
-  $('parseStatus').textContent = 'Parsing…';
+  if (!script) return toast('Hãy dán kịch bản trước.');
+  $('parseStatus').textContent = 'Đang tách cảnh…';
   try {
     const data = await api('/api/storyboard/parse', { method: 'POST', body: JSON.stringify({ script, mode }) });
     state.parsedScenes = data.scenes || [];
     renderSceneEditor();
-    $('parseStatus').textContent = `${state.parsedScenes.length} scenes${data.warnings?.length ? ` • ${data.warnings.join(' ')}` : ''}`;
+    $('parseStatus').textContent = `${state.parsedScenes.length} cảnh${data.warnings?.length ? ` • ${data.warnings.join(' ')}` : ''}`;
   } catch (error) {
     $('parseStatus').textContent = error.message;
   }
@@ -246,8 +272,8 @@ async function parseStoryboard(mode) {
 async function createStoryboardRun() {
   await ensureWorkspace();
   const scenes = collectScenes();
-  if (!scenes.length) return toast('No enabled scenes.');
-  if (!$('storyCreditAck').checked) return toast('Confirm the video-stage credit warning.');
+  if (!scenes.length) return toast('Không có cảnh nào được bật.');
+  if (!$('storyCreditAck').checked) return toast('Hãy xác nhận cảnh báo credits của giai đoạn video.');
   const input = {
     mode: 'storyboard',
     storyboardMode: $('storyboardMode').value,
@@ -261,7 +287,7 @@ async function createStoryboardRun() {
   const settings = { profile: $('profileSelect').value, aspect: input.aspect };
   const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ workspaceId: state.workspace.id, kind: 'storyboard', input, settings, idempotencyKey: crypto.randomUUID() }) });
   await api(`/api/runs/${data.run.id}/submit`, { method: 'POST', body: '{}' });
-  toast('Storyboard image stage queued.');
+  toast('Đã đưa giai đoạn ảnh vào hàng đợi.');
   await loadRuns();
   await selectRun(data.run.id);
 }
@@ -269,9 +295,9 @@ async function createStoryboardRun() {
 function renderRuns() {
   $('runsList').innerHTML = state.runs.map((run) => `
     <button type="button" class="run-item ${state.selectedRun?.id === run.id ? 'is-active' : ''}" data-run="${run.id}">
-      <div class="item-title"><span>${esc(run.kind)} ${statusPill(run.status)}</span><span class="item-sub">${new Date(run.created_at).toLocaleTimeString()}</span></div>
-      <div class="item-sub">${esc(run.mode || '')} • ${esc(run.id.slice(0, 8))}</div>
-    </button>`).join('') || '<div class="empty">No runs yet.</div>';
+      <div class="item-title"><span>${esc(typeLabel(run.kind))} ${statusPill(run.status)}</span><span class="item-sub">${new Date(run.created_at).toLocaleTimeString('vi-VN')}</span></div>
+      <div class="item-sub">${esc(typeLabel(run.mode || ''))} • ${esc(run.id.slice(0, 8))}</div>
+    </button>`).join('') || '<div class="empty">Chưa có run nào.</div>';
 }
 
 async function selectRun(id, silent = false) {
@@ -284,9 +310,9 @@ async function selectRun(id, silent = false) {
 
 function renderRunDetail(run) {
   const controls = [];
-  if (run.status === 'awaiting_review') controls.push('<button class="button button-primary" data-run-action="continue">Continue video stage</button>');
-  if (['queued', 'running', 'awaiting_review'].includes(run.status)) controls.push('<button class="button button-danger" data-run-action="stop">Stop queued work</button>');
-  if (run.scenes?.some((s) => s.videos?.length)) controls.push('<button class="button button-secondary" data-run-action="assemble">Assemble successful scenes</button>');
+  if (run.status === 'awaiting_review') controls.push('<button class="button button-primary" data-run-action="continue">Tiếp tục tạo video</button>');
+  if (['queued', 'running', 'awaiting_review'].includes(run.status)) controls.push('<button class="button button-danger" data-run-action="stop">Dừng job đang chờ</button>');
+  if (run.scenes?.some((s) => s.videos?.length)) controls.push('<button class="button button-secondary" data-run-action="assemble">Ghép các cảnh thành công</button>');
 
   const scenesHtml = (run.scenes || []).map((scene) => `
     <section class="scene-output">
@@ -296,18 +322,18 @@ function renderRunDetail(run) {
     </section>`).join('');
 
   const jobsHtml = (run.jobs || []).map((job) => `
-    <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id)} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('');
+    <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id)} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('');
 
   $('runDetail').innerHTML = `
     <div class="item-title"><span>Run ${esc(run.id.slice(0, 8))}</span>${statusPill(run.status)}</div>
-    <div class="item-sub">${esc(run.kind)} • ${new Date(run.created_at).toLocaleString()}</div>
+    <div class="item-sub">${esc(typeLabel(run.kind))} • ${new Date(run.created_at).toLocaleString('vi-VN')}</div>
     <div class="action-row">${controls.join('')}</div>
     ${scenesHtml || ''}
-    <h3 style="margin-top:14px">Jobs</h3>${jobsHtml || '<div class="empty">No jobs.</div>'}`;
+    <h3 style="margin-top:14px">Các job</h3>${jobsHtml || '<div class="empty">Chưa có job.</div>'}`;
 }
 
 function mediaCard(asset, scene = null) {
-  const select = scene && asset.kind === 'image' ? `<button class="mini-btn" data-select-image="${scene.id}:${asset.id}">Use</button>` : '';
+  const select = scene && asset.kind === 'image' ? `<button class="mini-btn" data-select-image="${scene.id}:${asset.id}">Chọn</button>` : '';
   return `<div class="media-card"><button type="button" class="asset-card" data-asset="${asset.id}">${assetThumb(asset)}<span class="asset-name">${esc(asset.name)}</span></button><div class="media-actions">${select}</div></div>`;
 }
 
@@ -315,7 +341,7 @@ async function loadQueue() {
   try {
     const data = await api('/api/jobs');
     $('queueList').innerHTML = (data.jobs || []).slice(0, 12).map((job) => `
-      <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id.slice(0, 8))} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('') || '<div class="empty">Queue empty.</div>';
+      <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id.slice(0, 8))} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('') || '<div class="empty">Hàng đợi trống.</div>';
   } catch {}
 }
 
@@ -326,23 +352,23 @@ function renderInspector() {
   if (asset) {
     box.innerHTML = `
       ${asset.kind === 'video' ? `<video class="preview-media" src="${asset.url}" controls playsinline></video>` : `<img class="preview-media" src="${asset.url}" alt="${esc(asset.name)}">`}
-      <ul class="meta-list"><li>Name<code>${esc(asset.name)}</code></li><li>Kind<code>${esc(asset.kind)} / ${esc(asset.origin)}</code></li><li>Media ID<code>${esc(asset.media_id || '—')}</code></li><li>Project<code>${esc(asset.flow_project_id || '—')}</code></li><li>Size<code>${Math.round((asset.size || 0) / 1024)} KB</code></li></ul>
+      <ul class="meta-list"><li>Tên<code>${esc(asset.name)}</code></li><li>Loại<code>${esc(asset.kind)} / ${esc(originLabel(asset.origin))}</code></li><li>Media ID<code>${esc(asset.media_id || '—')}</code></li><li>Project<code>${esc(asset.flow_project_id || '—')}</code></li><li>Dung lượng<code>${Math.round((asset.size || 0) / 1024)} KB</code></li></ul>
       <div class="inspector-actions">
-        ${asset.kind === 'image' ? `<select id="imageScale"><option value="2k">Upscale 2K</option><option value="4k">Upscale 4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-image">Upscale image</button>` : ''}
-        ${asset.kind === 'video' ? `<select id="videoScale"><option value="1080p">1080p</option><option value="720p">720p</option><option value="270p">270p GIF</option><option value="4k">4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-video">Upscale/export</button><textarea id="videoActionPrompt" rows="3" placeholder="Edit/extend prompt"></textarea><button class="button button-secondary" data-asset-action="edit-video">Edit video</button><button class="button button-secondary" data-asset-action="extend-video">Extend video</button><button class="button button-secondary" data-asset-action="captions">Burn captions (local)</button>` : ''}
+        ${asset.kind === 'image' ? `<select id="imageScale"><option value="2k">Upscale 2K</option><option value="4k">Upscale 4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-image">Upscale ảnh</button>` : ''}
+        ${asset.kind === 'video' ? `<select id="videoScale"><option value="1080p">1080p</option><option value="720p">720p</option><option value="270p">270p GIF</option><option value="4k">4K (Ultra)</option></select><button class="button button-secondary" data-asset-action="upscale-video">Upscale/xuất video</button><textarea id="videoActionPrompt" rows="3" placeholder="Prompt sửa/nối video"></textarea><button class="button button-secondary" data-asset-action="edit-video">Sửa video</button><button class="button button-secondary" data-asset-action="extend-video">Nối video</button><button class="button button-secondary" data-asset-action="captions">Gắn captions (local)</button>` : ''}
       </div>`;
     return;
   }
   if (job) {
     box.innerHTML = `
-      <div class="item-title"><span>${esc(job.type)}</span>${statusPill(job.status)}</div>
-      <ul class="meta-list"><li>Job<code>${esc(job.id)}</code></li><li>Run<code>${esc(job.runId || '—')}</code></li><li>Exit<code>${job.exitCode ?? '—'}</code></li></ul>
+      <div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div>
+      <ul class="meta-list"><li>Job<code>${esc(job.id)}</code></li><li>Run<code>${esc(job.runId || '—')}</code></li><li>Mã thoát<code>${job.exitCode ?? '—'}</code></li></ul>
       ${job.error ? `<p class="form-error">${esc(job.error)}</p>` : ''}
       <div class="media-grid">${(job.files || []).map((f) => `<div class="media-card">${f.kind === 'video' ? `<video src="${f.url}" controls></video>` : `<img src="${f.url}" alt="">`}<span class="asset-name">${esc(f.name)}</span></div>`).join('')}</div>
       <h3>stdout</h3><pre class="job-log">${esc(job.stdoutTail || '')}</pre><h3>stderr</h3><pre class="job-log">${esc(job.stderrTail || '')}</pre>`;
     return;
   }
-  box.innerHTML = '<div class="empty"><h3>No selection</h3><p>Choose an asset or job to inspect.</p></div>';
+  box.innerHTML = '<div class="empty"><h3>Chưa chọn gì</h3><p>Chọn một asset hoặc job để xem chi tiết.</p></div>';
 }
 
 async function inspectAsset(id) {
@@ -372,7 +398,7 @@ async function assetAction(action) {
   if (action === 'edit-video' || action === 'extend-video') settings.prompt = $('videoActionPrompt')?.value.trim();
   const creditActions = new Set(['upscale-video', 'edit-video', 'extend-video']);
   const credit = creditActions.has(action) || settings.scale === '4k';
-  if (credit && !confirm('This action may spend Flow/Veo credits. Continue?')) return;
+  if (credit && !confirm('Thao tác này có thể tiêu Flow/Veo credits. Tiếp tục?')) return;
   const data = await api(`/api/assets/${asset.id}/actions`, {
     method: 'POST',
     body: JSON.stringify({ action, profile: $('profileSelect').value, acknowledgeCredits: true, settings })
@@ -451,7 +477,7 @@ function bindEvents() {
   });
   $('saveTemplateBtn').addEventListener('click', async () => {
     const body = $('genPrompt').value.trim();
-    const name = prompt('Template name');
+    const name = prompt('Tên mẫu prompt');
     if (!body || !name || !state.workspace) return;
     await api(`/api/workspaces/${state.workspace.id}/templates`, { method: 'POST', body: JSON.stringify({ name, body }) });
     await loadTemplates();
