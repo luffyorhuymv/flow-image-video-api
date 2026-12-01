@@ -47,3 +47,6 @@ result_*.json
 # Build
 dist/
 build/
+
+# Brainstorming companion state
+.superpowers/
