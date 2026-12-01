@@ -67,7 +67,7 @@ COMMANDS
   run continue <id>
   run stop <id>
   run assemble <id>
-  run wait <id> [--timeout-ms <ms>] [--poll-ms <ms>]
+  run wait <id> [--timeout-ms <ms>] [--poll-ms <ms>] [--until awaiting_review|...]
 
   scene update <id> [--title <t>] [--script-text <t>] [--image-prompt <t>] [--video-prompt <t>]
                     [--duration 3-15] [--enabled true|false] [--refs <id,id,...>]
@@ -344,10 +344,11 @@ async function main() {
     case 'run wait': {
       const run = await client.waitForRun(rest[0], {
         timeoutMs: flagNum(flags, 'timeout-ms') ?? undefined,
-        pollMs: flagNum(flags, 'poll-ms') ?? undefined
+        pollMs: flagNum(flags, 'poll-ms') ?? undefined,
+        until: flags.until ? csvList(flags.until) : null
       });
       out = { run };
-      exitCode = terminalExit(run.status, RUN_OK);
+      exitCode = RUN_OK.has(run.status) || (flags.until && csvList(flags.until).includes(run.status)) ? 0 : 3;
       break;
     }
 

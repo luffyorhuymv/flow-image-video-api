@@ -355,11 +355,12 @@ export class StudioClient {
     }
   }
 
-  async waitForRun(id, { timeoutMs = 60 * 60 * 1000, pollMs = 5000 } = {}) {
+  async waitForRun(id, { timeoutMs = 60 * 60 * 1000, pollMs = 5000, until = null } = {}) {
+    const wanted = new Set(until ? [].concat(until) : []);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const { run } = await this.getRun(id);
-      if (RUN_TERMINAL.has(run.status)) return run;
+      if (RUN_TERMINAL.has(run.status) || wanted.has(run.status)) return run;
       if (Date.now() > deadline) {
         throw new StudioApiError(`Timed out waiting for run ${id} (last status: ${run.status})`, { status: 408 });
       }

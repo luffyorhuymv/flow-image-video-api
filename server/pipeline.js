@@ -69,9 +69,19 @@ function extractProjectId(result) {
 
 function extractMediaId(result) {
   if (!result || typeof result !== 'object') return null;
-  return extractUuid(
-    result.media_id || result.mediaId || result.media?.id || result.id || result.asset_id || result.assetId
-  );
+  const candidates = [
+    result.media_id, result.mediaId, result.asset_id, result.assetId,
+    result.media?.media_name, result.media?.id,
+    result.image?.media_name, result.video?.media_name,
+    result.images?.[0]?.media_name, result.images?.[0]?.media_id,
+    result.videos?.[0]?.media_name, result.videos?.[0]?.media_id,
+    result.upscaled?.media_name, result.id
+  ];
+  for (const candidate of candidates) {
+    const uuid = extractUuid(candidate);
+    if (uuid) return uuid;
+  }
+  return null;
 }
 
 function refreshJobAssets(ctx, jobRow) {
