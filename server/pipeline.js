@@ -134,6 +134,7 @@ export function updateRunStatus(db, runId) {
   else if (jobs.some((item) => item === 'running')) status = 'running';
   else if (jobs.some((item) => item === 'queued')) status = 'queued';
   else if (scenes.some((item) => item === 'awaiting_review')) status = 'awaiting_review';
+  else if (scenes.length && scenes.every((item) => item === 'video_done')) status = 'success';
   else if (jobs.length && jobs.every((item) => ['success', 'skipped'].includes(item))) status = 'success';
   else if (jobs.length && jobs.some((item) => item === 'success')) status = 'partial';
   else if (jobs.length) status = 'failed';
