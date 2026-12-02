@@ -59,7 +59,6 @@
             <label class="field-label">Prompt<textarea id="genPrompt" rows="5" maxlength="20000" placeholder="Mỗi dòng là một prompt nếu muốn batch"></textarea></label>
             <p class="hint">Chọn ảnh tham chiếu bên dưới. Với Ảnh → Video, ảnh được chọn thứ nhất là initial frame và ảnh thứ hai là end frame.</p>
             <div id="refPicker" class="ref-picker"></div>
-            <label id="genDelogoWrap" class="check-line video-only"><input id="genAutoDelogo" type="checkbox"> Tự động xoá logo sau khi tạo video (delogo, local).</label>
             <label id="creditAckWrap" class="check-line" hidden><input id="creditAck" type="checkbox"> Tôi hiểu thao tác này có thể tiêu Flow/Veo credits.</label>
             <div class="action-row"><button id="generateBtn" class="button button-primary" type="button">Tạo run</button><span id="composerError" class="form-error"></span></div>
           </div>
@@ -76,7 +75,6 @@
               <label>Ảnh/cảnh<input id="storyImageCount" type="number" min="1" max="4" value="1"></label>
               <label>Giới hạn credits<input id="storyMaxCredits" type="number" min="0" max="1000" placeholder="không bắt buộc"></label>
             </div>
-            <label class="check-line"><input id="storyAutoDelogo" type="checkbox"> Tự động xoá logo trên video mỗi cảnh (delogo, local).</label>
             <label class="check-line"><input id="storyCreditAck" type="checkbox"> Tôi hiểu giai đoạn video có thể tiêu Flow/Veo credits.</label>
             <div class="action-row"><button id="createStoryboardBtn" class="button button-primary" type="button">Tạo run kịch bản</button></div>
           </div>
