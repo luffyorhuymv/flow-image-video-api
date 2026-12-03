@@ -1,7 +1,22 @@
 import fs from 'fs';
 import path from 'path';
 
-const DEFAULT_BASE_URL = 'http://127.0.0.1:8788';
+const DEFAULT_BASE_URL = 'http://127.0.0.1:8789';
+
+function defaultTokenFile() {
+  const base = process.env.LOCALAPPDATA || (process.env.HOME ? path.join(process.env.HOME, '.config') : '');
+  return base ? path.join(base, 'gflow-studio-ui', 'ui-token.txt') : '';
+}
+
+function readTokenFile() {
+  try {
+    const file = process.env.FLOW_UI_TOKEN_FILE || defaultTokenFile();
+    if (!file || !fs.existsSync(file)) return '';
+    return fs.readFileSync(file, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
 const JOB_TERMINAL = new Set(['success', 'partial', 'failed', 'stopped', 'timeout', 'interrupted', 'skipped']);
 const RUN_TERMINAL = new Set(['success', 'partial', 'failed', 'stopped']);
 const MIME_BY_EXT = {
@@ -31,7 +46,7 @@ function sleep(ms) {
 export class StudioClient {
   constructor({ baseUrl, token } = {}) {
     this.baseUrl = String(baseUrl || process.env.GFLOW_STUDIO_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
-    this.token = token ?? process.env.FLOW_UI_TOKEN ?? '';
+    this.token = token ?? process.env.FLOW_UI_TOKEN ?? readTokenFile();
   }
 
   authHeaders() {
