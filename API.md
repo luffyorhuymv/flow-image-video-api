@@ -323,3 +323,25 @@ print(final["status"])
 
 - **CLI cho agent/script:** `node cli/gflow-studio.js --help` — output JSON, có `run wait` polling sẵn, tự đọc token file.
 - **Thư viện Node:** `client/studio-client.js` — `import StudioClient`, có `waitForRun`/`waitForJob`.
+
+## 6. Server trên laptop Linux (100.86.112.125)
+
+Studio cũng chạy trên laptop Ubuntu trong tailnet — truy cập từ mọi thiết bị tailnet:
+
+```
+Base URL: http://100.86.112.125:8789
+Token: giống token máy Windows (cùng 1 token)
+```
+
+- systemd service `gflow-studio` (auto-start khi boot, auto-restart): `sudo systemctl status gflow-studio`
+- Code: `/home/huy/gflow-studio`, output: `/home/huy/gflow-studio-output`
+- Profile gflow: `luffyorhuy-02` (account jsjsbsisvsh, 250 credits lúc setup)
+- Xác thực lại session nếu hết hạn: `gflow auth renew` chạy headless được; nếu cần login lại hoàn toàn thì phải mở browser trên laptop (có thể dựng lại x11vnc+noVNC như lần đầu)
+- Caveat: sau khi laptop reboot, cookie X11 thay đổi — các thao tác cần browser UI có thể phải merge lại cookie; generation direct-HTTP không ảnh hưởng
+
+CLI/Client trỏ sang laptop bằng env:
+
+```bash
+export GFLOW_STUDIO_URL=http://100.86.112.125:8789
+node cli/gflow-studio.js health
+```
