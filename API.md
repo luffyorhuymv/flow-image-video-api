@@ -370,7 +370,7 @@ Token: giống token máy Windows (cùng 1 token)
 - Code: `/home/huy/gflow-studio`, output: `/home/huy/gflow-studio-output`
 - Profile gflow: `luffyorhuy-02` (account jsjsbsisvsh, 250 credits lúc setup)
 - Xác thực lại session nếu hết hạn: `gflow auth renew` chạy headless được; nếu cần login lại hoàn toàn thì dùng nút **Thêm tài khoản** trong web UI (remote login qua noVNC, cần `sudo apt install xvfb x11vnc` trên laptop) — không cần SSH nữa
-- Đồng bộ session Google từ máy Windows sang laptop: `node scripts/sync-cookies.mjs --profile luffyorhuy-02 --to http://100.86.112.125:8789` (chạy khi gflow rảnh; nếu Google từ chối session transplant thì fallback sang remote login)
+- Đồng bộ session Google bằng cookie sync: `node scripts/sync-cookies.mjs --profile luffyorhuy-02 --to http://100.86.112.125:8789`. **Thực nghiệm 2026-12-10**: cơ chế inject hoàn hảo nhưng Google từ chối session transplant cross-machine (xóa cookie ngay lần contact đầu, cả headed lẫn headless) — same-machine thì được. Coi đây là phương án dự phòng, đường chính là remote login qua noVNC.
 - Tạo API key cho máy khác trong tailnet: panel **API keys** trong web UI hoặc `POST /api/keys` (mục 3.1b)
 - Caveat: sau khi laptop reboot, cookie X11 thay đổi — các thao tác cần browser UI có thể phải merge lại cookie; generation direct-HTTP không ảnh hưởng
 
