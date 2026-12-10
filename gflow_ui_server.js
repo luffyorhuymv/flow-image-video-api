@@ -25,6 +25,7 @@ import { createRemoteLoginManager, remoteLoginSupported } from './server/remote-
 import { attachVncBridge } from './server/vnc-bridge.js';
 import { importCookies, profileInUse } from './server/cookie-sync.js';
 import { PER_ACCOUNT_HOURLY_CAP, TOTAL_HOURLY_CAP, countRecentJobs, getAccountState } from './server/rotation.js';
+import { getProfileProxy, setProfileProxy, validateProxyString, setupHeadedDisplay, headedModeActive } from './server/runenv.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -285,7 +286,8 @@ app.get('/api/health', async (req, res) => {
     queued: queueCtx.queue.length,
     running: db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'").get().n,
     llmConfigured: hasLlmConfig(),
-    remoteLogin: remoteLoginSupported()
+    remoteLogin: remoteLoginSupported(),
+    headedMode: headedModeActive()
   });
 });
 
@@ -373,6 +375,7 @@ app.get('/api/profiles', async (req, res) => {
     const blocked = state?.blocked_until && Date.parse(state.blocked_until) > Date.now();
     return {
       ...profile,
+      proxy: getProfileProxy(db, profile.name) || null,
       rotation: {
         blocked_until: blocked ? state.blocked_until : null,
         block_reason: blocked ? state.block_reason : '',
@@ -389,6 +392,14 @@ app.get('/api/profiles', async (req, res) => {
       total_recent_hourly_jobs: countRecentJobs(db)
     }
   });
+});
+
+app.put('/api/profiles/:name/proxy', (req, res) => {
+  const proxy = String(req.body?.proxy || '').trim();
+  const check = validateProxyString(proxy);
+  if (!check.ok) return badRequest(res, check.error);
+  setProfileProxy(db, req.params.name, proxy);
+  res.json({ ok: true, proxy: proxy || null });
 });
 
 app.post('/api/profiles/:name/unblock', (req, res) => {
@@ -839,6 +850,7 @@ app.use((error, req, res, next) => {
   next();
 });
 
+setupHeadedDisplay();
 const server = app.listen(PORT, HOST, () => {
   console.log(`gFlow Studio UI running at http://${HOST}:${PORT}`);
   console.log(`Studio root: ${STUDIO_ROOT}`);

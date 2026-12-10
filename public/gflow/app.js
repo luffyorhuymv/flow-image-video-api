@@ -430,9 +430,24 @@ function renderAccounts() {
     return `<div class="account-item">
       <div class="item-title"><span><span class="dot ${signed && !rot.blocked_until ? 'dot-ok' : 'dot-bad'}"></span>${esc(name)}${p.is_default ? ' <span class="item-sub">mặc định</span>' : ''}</span></div>
       <div class="account-email">${esc(p.google_account || (signed ? 'đã có session' : 'chưa đăng nhập'))}</div>
+      <div class="account-email">proxy: ${esc(p.proxy || 'không')} — <a href="#" data-proxy-edit="${esc(name)}">sửa</a></div>
       ${rotLine}
     </div>`;
   }).join('') || '<div class="empty">Chưa có tài khoản nào.</div>';
+  $('accountList').querySelectorAll('[data-proxy-edit]').forEach((link) => {
+    link.addEventListener('click', async (event) => {
+      event.preventDefault();
+      const name = link.dataset.proxyEdit;
+      const current = state.profiles.find((x) => (x.name || x.profile) === name)?.proxy || '';
+      const value = prompt(`Proxy cho "${name}" (http://host:port hoặc socks5://host:port, KHÔNG user:pass — proxy có password không load được Flow). Để trống = xoá:`, current);
+      if (value === null) return;
+      try {
+        await api(`/api/profiles/${encodeURIComponent(name)}/proxy`, { method: 'PUT', body: JSON.stringify({ proxy: value.trim() }) });
+        toast('Đã lưu proxy.');
+        await loadProfiles();
+      } catch (error) { toast(error.message); }
+    });
+  });
   $('accountList').querySelectorAll('[data-unblock]').forEach((link) => {
     link.addEventListener('click', async (event) => {
       event.preventDefault();

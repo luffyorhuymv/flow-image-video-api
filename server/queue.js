@@ -2,6 +2,7 @@ import { buildJobArgs } from './command-builders.js';
 import { parseJson, runGflow, tail } from './gflow.js';
 import { handleJobFinished, now, toPublicJob } from './pipeline.js';
 import { scanDirectoryFiles } from './files.js';
+import { jobEnv } from './runenv.js';
 import {
   BLOCK_ERROR_RE,
   listAuthProfiles,
@@ -42,7 +43,7 @@ async function runOne(ctx, job, assignment = null) {
   job.payload = assignment && !assignment.passthrough
     ? persistAssignment(ctx.db, job.id, assignment)
     : (parseJson(job.payload_json) || {});
-  const result = await runGflow(buildJobArgs(job), timeoutFor(job.type));
+  const result = await runGflow(buildJobArgs(job), timeoutFor(job.type), jobEnv(ctx.db, job.payload?.profile));
   const parsed = parseJson(result.stdout);
   const files = scanDirectoryFiles(job.out_dir);
   let status = 'failed';

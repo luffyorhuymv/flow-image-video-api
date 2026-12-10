@@ -16,11 +16,11 @@ export function childEnv() {
   };
 }
 
-export function runGflow(args, timeoutMs = 15000) {
+export function runGflow(args, timeoutMs = 15000, extraEnv = null) {
   return new Promise((resolve) => {
     const effectiveArgs = process.env.GFLOW_FAKE_SCRIPT ? [process.env.GFLOW_FAKE_SCRIPT, ...args] : args;
     const child = spawn(GFLOW_EXE, effectiveArgs, {
-      env: childEnv(),
+      env: extraEnv ? { ...childEnv(), ...extraEnv } : childEnv(),
       windowsHide: true
     });
     let stdout = '';

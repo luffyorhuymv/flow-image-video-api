@@ -138,6 +138,12 @@ export function createDb(dbPath) {
       revoked_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS profile_settings (
+      profile TEXT PRIMARY KEY,
+      proxy TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS account_state (
       profile TEXT PRIMARY KEY,
       blocked_until TEXT,
