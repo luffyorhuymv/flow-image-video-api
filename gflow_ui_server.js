@@ -19,11 +19,12 @@ import {
   toPublicJob,
   updateRunStatus
 } from './server/pipeline.js';
-import { jobCostKind, validateJobPayload } from './server/command-builders.js';
+import { jobCostKind, validateJobPayload, validateProfile } from './server/command-builders.js';
 import { createApiKey, listApiKeys, lookupApiKey, revokeApiKey } from './server/api-keys.js';
 import { createRemoteLoginManager, remoteLoginSupported } from './server/remote-login.js';
 import { attachVncBridge } from './server/vnc-bridge.js';
 import { importCookies, profileInUse } from './server/cookie-sync.js';
+import { PER_ACCOUNT_HOURLY_CAP, TOTAL_HOURLY_CAP, countRecentJobs, getAccountState } from './server/rotation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -367,7 +368,34 @@ app.get('/api/profiles', async (req, res) => {
   const result = await runGflow(['auth', 'list', '--json'], 10000);
   const data = parseJson(result.stdout);
   if (result.code !== 0 || !Array.isArray(data)) return res.status(500).json({ error: { message: tail(result.stderr, 1000) || 'Unable to list gflow profiles' } });
-  res.json({ profiles: data });
+  const profiles = data.map((profile) => {
+    const state = getAccountState(db, profile.name);
+    const blocked = state?.blocked_until && Date.parse(state.blocked_until) > Date.now();
+    return {
+      ...profile,
+      rotation: {
+        blocked_until: blocked ? state.blocked_until : null,
+        block_reason: blocked ? state.block_reason : '',
+        recent_hourly_jobs: countRecentJobs(db, profile.name),
+        hourly_cap: PER_ACCOUNT_HOURLY_CAP
+      }
+    };
+  });
+  res.json({
+    profiles,
+    rotation: {
+      per_account_hourly_cap: PER_ACCOUNT_HOURLY_CAP,
+      total_hourly_cap: TOTAL_HOURLY_CAP,
+      total_recent_hourly_jobs: countRecentJobs(db)
+    }
+  });
+});
+
+app.post('/api/profiles/:name/unblock', (req, res) => {
+  db.prepare("UPDATE account_state SET blocked_until = NULL, block_reason = '', updated_at = ? WHERE profile = ?")
+    .run(new Date().toISOString(), req.params.name);
+  queueCtx.processQueue();
+  res.json({ ok: true });
 });
 
 app.post('/api/profiles/login', (req, res) => {
@@ -577,7 +605,11 @@ app.post('/api/runs', (req, res) => {
   const input = req.body?.input && typeof req.body.input === 'object' ? req.body.input : {};
   const settings = req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : {};
   const idempotencyKey = String(req.body?.idempotencyKey || '').trim() || null;
-  if (!settings.profile) return badRequest(res, 'A valid profile is required.');
+  // Profile is optional: rotation picks the actual account at execution time.
+  // A provided profile is treated as a hint for media-bound jobs only.
+  if (settings.profile && !validateProfile(settings.profile)) {
+    return badRequest(res, 'Profile must be 1-64 chars: letters, numbers, underscore or dash.');
+  }
 
   if (idempotencyKey) {
     const existing = db.prepare('SELECT * FROM runs WHERE workspace_id = ? AND idempotency_key = ?').get(workspace.id, idempotencyKey);

@@ -145,8 +145,12 @@ export function validateJobPayload(type, p) {
   const requirePrompt = () => {
     if (!validatePrompt(p.prompt)) errors.push('Prompt is required and must be at most 2000 characters.');
   };
+  // Profile is optional at creation time: rotation assigns the actual account
+  // when the job executes. Validate format only when the caller passes a hint.
   const requireProfile = () => {
-    if (!validateProfile(p.profile)) errors.push('A valid profile is required.');
+    if (p.profile !== undefined && p.profile !== null && p.profile !== '' && !validateProfile(p.profile)) {
+      errors.push('Profile must be 1-64 chars: letters, numbers, underscore or dash.');
+    }
   };
   const commonVideo = () => {
     if (!VIDEO_MODELS.has(p.model)) errors.push('Invalid video model.');

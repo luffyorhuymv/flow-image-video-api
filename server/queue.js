@@ -2,6 +2,14 @@ import { buildJobArgs } from './command-builders.js';
 import { parseJson, runGflow, tail } from './gflow.js';
 import { handleJobFinished, now, toPublicJob } from './pipeline.js';
 import { scanDirectoryFiles } from './files.js';
+import {
+  BLOCK_ERROR_RE,
+  listAuthProfiles,
+  markBlocked,
+  persistAssignment,
+  requeueDelayMs,
+  resolveExecutionAssignment
+} from './rotation.js';
 
 const IMAGE_TIMEOUT_MS = Number(process.env.GFLOW_UI_IMAGE_TIMEOUT_MS || 6 * 60 * 1000);
 const VIDEO_TIMEOUT_MS = Number(process.env.GFLOW_UI_VIDEO_TIMEOUT_MS || 15 * 60 * 1000);
@@ -27,11 +35,13 @@ function jobRow(db, id) {
   return db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
 }
 
-async function runOne(ctx, job) {
+async function runOne(ctx, job, assignment = null) {
   ctx.db.prepare('UPDATE jobs SET status = ?, started_at = ? WHERE id = ?').run('running', now(), job.id);
   job.status = 'running';
   job.outDir = job.out_dir;
-  job.payload = parseJson(job.payload_json) || {};
+  job.payload = assignment && !assignment.passthrough
+    ? persistAssignment(ctx.db, job.id, assignment)
+    : (parseJson(job.payload_json) || {});
   const result = await runGflow(buildJobArgs(job), timeoutFor(job.type));
   const parsed = parseJson(result.stdout);
   const files = scanDirectoryFiles(job.out_dir);
@@ -59,6 +69,12 @@ async function runOne(ctx, job) {
     }
   }
 
+  const combinedOutput = `${result.stdout}\n${result.stderr}\n${error}`;
+  if (status !== 'success' && status !== 'partial' && BLOCK_ERROR_RE.test(combinedOutput) && job.payload?.profile) {
+    const until = markBlocked(ctx.db, job.payload.profile, 'google unusual-activity rate limit');
+    error = `${error} [rotation: account "${job.payload.profile}" paused until ${until}]`.trim();
+  }
+
   ctx.db.prepare(`
     UPDATE jobs SET status = ?, result_json = ?, exit_code = ?, error = ?, stdout_tail = ?, stderr_tail = ?, finished_at = ?
     WHERE id = ?
@@ -69,22 +85,60 @@ async function runOne(ctx, job) {
   await handleJobFinished(ctx, fresh);
 }
 
+function scheduleRetry(ctx) {
+  if (ctx.retryTimer) return;
+  ctx.retryTimer = setTimeout(() => {
+    ctx.retryTimer = null;
+    processQueue(ctx);
+  }, requeueDelayMs());
+  if (ctx.retryTimer.unref) ctx.retryTimer.unref();
+}
+
 async function processQueue(ctx) {
   if (ctx.queueRunning) return;
   ctx.queueRunning = true;
   try {
     while (ctx.queue.length) {
-      const id = ctx.queue.shift();
-      const job = jobRow(ctx.db, id);
-      if (!job || job.status !== 'queued') continue;
+      // Scan for the first job that can run right now. Jobs that must wait
+      // (no healthy account under caps) stay queued; later jobs may still run.
+      let picked = null;
+      let pickedIndex = -1;
+      let assignment = null;
+      let authProfiles = null;
+      for (let i = 0; i < ctx.queue.length; i++) {
+        const id = ctx.queue[i];
+        const job = jobRow(ctx.db, id);
+        if (!job || job.status !== 'queued') {
+          ctx.queue.splice(i, 1);
+          i--;
+          continue;
+        }
+        if (!authProfiles) authProfiles = await listAuthProfiles();
+        let candidate = null;
+        try {
+          candidate = await resolveExecutionAssignment(ctx.db, job, authProfiles);
+        } catch {
+          // Resolution failure (db hiccup etc.) must not kill the queue loop —
+          // the job simply waits for the next retry round.
+        }
+        if (candidate) {
+          picked = job;
+          pickedIndex = i;
+          assignment = candidate;
+          break;
+        }
+      }
+      if (!picked) break;
+      ctx.queue.splice(pickedIndex, 1);
       try {
-        await runOne(ctx, job);
+        await runOne(ctx, picked, assignment);
       } catch (error) {
         ctx.db.prepare('UPDATE jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?')
-          .run('failed', String(error?.message || error), now(), id);
-        await handleJobFinished(ctx, jobRow(ctx.db, id));
+          .run('failed', String(error?.message || error), now(), picked.id);
+        await handleJobFinished(ctx, jobRow(ctx.db, picked.id));
       }
     }
+    if (ctx.queue.length) scheduleRetry(ctx);
   } finally {
     ctx.queueRunning = false;
   }

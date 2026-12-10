@@ -137,6 +137,13 @@ export function createDb(dbPath) {
       last_used_at TEXT,
       revoked_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS account_state (
+      profile TEXT PRIMARY KEY,
+      blocked_until TEXT,
+      block_reason TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
   `);
   return db;
 }

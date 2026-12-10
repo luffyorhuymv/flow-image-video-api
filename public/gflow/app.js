@@ -419,11 +419,29 @@ function renderAccounts() {
   $('accountList').innerHTML = state.profiles.map((p) => {
     const name = p.name || p.profile || '';
     const signed = Boolean(p.cookies_present);
+    const rot = p.rotation || {};
+    let rotLine = '';
+    if (rot.blocked_until) {
+      const mins = Math.max(1, Math.round((Date.parse(rot.blocked_until) - Date.now()) / 60000));
+      rotLine = `<div class="account-email" style="color:var(--red)">tạm khóa ${mins}p nữa (rate limit) — <a href="#" data-unblock="${esc(name)}">mở lại</a></div>`;
+    } else if (signed && typeof rot.recent_hourly_jobs === 'number') {
+      rotLine = `<div class="account-email">${rot.recent_hourly_jobs}/${rot.hourly_cap} job trong giờ qua</div>`;
+    }
     return `<div class="account-item">
-      <div class="item-title"><span><span class="dot ${signed ? 'dot-ok' : 'dot-bad'}"></span>${esc(name)}${p.is_default ? ' <span class="item-sub">mặc định</span>' : ''}</span></div>
+      <div class="item-title"><span><span class="dot ${signed && !rot.blocked_until ? 'dot-ok' : 'dot-bad'}"></span>${esc(name)}${p.is_default ? ' <span class="item-sub">mặc định</span>' : ''}</span></div>
       <div class="account-email">${esc(p.google_account || (signed ? 'đã có session' : 'chưa đăng nhập'))}</div>
+      ${rotLine}
     </div>`;
   }).join('') || '<div class="empty">Chưa có tài khoản nào.</div>';
+  $('accountList').querySelectorAll('[data-unblock]').forEach((link) => {
+    link.addEventListener('click', async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/api/profiles/${encodeURIComponent(link.dataset.unblock)}/unblock`, { method: 'POST' });
+        await loadProfiles();
+      } catch (error) { toast(error.message); }
+    });
+  });
 }
 
 function closeLoginModal() {

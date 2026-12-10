@@ -95,6 +95,36 @@ curl -s -X DELETE -H "$AUTH" $BASE/api/keys/<keyId>
 
 Máy khác trong tailnet dùng key y hệt token: `-H "Authorization: Bearer gfsk_..."` hoặc `-H "x-api-key: gfsk_..."`.
 
+### 3.1c. Rate limit & account rotation
+
+Server tự động xoay tài khoản Google và giới hạn tốc độ để tránh `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC` (rate limit phía Google, quan sát thực tế: ~35 ảnh/giờ/account bị chặn).
+
+**Quy tắc:**
+
+- Mỗi job generation mới (`image-t2i`, `image-i2i` không kèm media Flow, `video-t2v`...) được gán account **lúc thực thi**, không phải lúc tạo. `settings.profile` trong request chỉ còn là gợi ý (và hoàn toàn có thể bỏ trống).
+- Account được chọn: ít job nhất trong giờ qua, không bị khóa, chưa chạm cap.
+- Cap mặc định: **20 job/giờ/account** và **40 job/giờ toàn server** (tính cả job fail — request fail vẫn đã tới backend Google). Chỉnh bằng env `GFLOW_HOURLY_CAP_PER_ACCOUNT` / `GFLOW_HOURLY_CAP_TOTAL`.
+- Job thao tác trên media đã có trong Flow (upscale/edit/extend, i2v với frame là media_id) **không xoay được** — buộc chạy đúng account sở hữu media, nhưng vẫn tuân cap.
+- Job local (`video-assemble`, `video-captions`) không chiếm quota.
+- Khi job fail với `UNUSUAL_ACTIVITY`: account đó bị **khóa 6 giờ** (`GFLOW_BLOCK_COOLDOWN_MS`). Các job tiếp theo tự chuyển sang account khỏe; nếu không còn account nào, job **nằm chờ trong queue** (retry mỗi 60s, chỉnh `GFLOW_REQUEUE_DELAY_MS`) thay vì hammer Google — kinh nghiệm cho thấy hammer làm block kéo dài.
+- Xoay acc không phải bất tử: các account cùng máy/IP/fingerprint vẫn có thể bị Google liên kết. Cap tồn tại là vì lý do đó.
+
+**`GET /api/profiles`** — response giờ kèm trạng thái rotation:
+
+```json
+{
+  "profiles": [
+    {
+      "name": "acc_a", "cookies_present": true, "google_account": "...",
+      "rotation": { "blocked_until": null, "block_reason": "", "recent_hourly_jobs": 3, "hourly_cap": 20 }
+    }
+  ],
+  "rotation": { "per_account_hourly_cap": 20, "total_hourly_cap": 40, "total_recent_hourly_jobs": 3 }
+}
+```
+
+**`POST /api/profiles/:name/unblock`** — mở khóa tay một account (vd: khi bạn biết chắc Google đã thả). Queue được xử lý ngay sau khi mở.
+
 ### 3.2. Workspaces
 
 ```bash

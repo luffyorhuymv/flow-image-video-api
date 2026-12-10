@@ -293,9 +293,15 @@ async function continueToVideo(ctx, runId) {
       updateScene(ctx.db, scene.id, { status: 'failed', error: 'No image available for video stage.' });
       continue;
     }
+    // The frame media lives in whichever account rotation picked for the image
+    // job — the video job must run on that same account or Flow cannot see it.
+    const ownerJob = image.job_id ? get(ctx.db, 'SELECT payload_json FROM jobs WHERE id = ?', image.job_id) : null;
+    const ownerProfile = ownerJob ? (safeJson(ownerJob.payload_json) || {}).profile : null;
+    const effectiveProfile = ownerProfile || profile;
+    const sceneProject = image.flow_project_id || resolveProject(ctx.db, workspaceId, effectiveProfile) || project;
     const payload = {
       prompt: scene.video_prompt || scene.script_text,
-      profile,
+      profile: effectiveProfile,
       model: input.videoModel || settings.videoModel || 'omni-1.2-flash',
       aspect: settings.aspect || input.aspect || '16:9',
       count: 1,
@@ -303,7 +309,7 @@ async function continueToVideo(ctx, runId) {
       resolution: input.videoResolution || settings.videoResolution || null,
       maxCredits: input.maxCredits ?? settings.maxCredits ?? null,
       initialFrame: image.media_id || image.path,
-      project
+      project: sceneProject
     };
     updateScene(ctx.db, scene.id, { status: 'video_queued', selected_image_asset_id: image.id });
     enqueueRunJob(ctx, runId, scene.id, 'video-i2v', payload);
@@ -360,7 +366,9 @@ export async function handleJobFinished(ctx, job) {
   const input = safeJson(run?.input_json) || {};
   const projectId = extractProjectId(safeJson(job.result_json));
   const settings = safeJson(run?.settings_json) || {};
-  if (projectId && settings.profile) saveProject(ctx.db, run.workspace_id, settings.profile, projectId);
+  const jobPayload = safeJson(job.payload_json) || {};
+  const executedProfile = jobPayload.profile || settings.profile;
+  if (projectId && executedProfile) saveProject(ctx.db, run.workspace_id, executedProfile, projectId);
 
   if (job.scene_id) {
     if (job.type.startsWith('image-')) {

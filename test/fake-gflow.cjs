@@ -34,10 +34,25 @@ if (args[0] === 'models') {
   process.exit(0);
 }
 if (args[0] === 'auth' && args[1] === 'list') {
-  console.log(JSON.stringify([{ name: 'test_profile', is_default: true, cookie_present: true }]));
+  const names = (process.env.GFLOW_FAKE_PROFILES || 'test_profile').split(',').map((n) => n.trim()).filter(Boolean);
+  console.log(JSON.stringify(names.map((name, i) => ({
+    name,
+    is_default: i === 0,
+    cookies_present: true,
+    google_account: `${name}@example.com`,
+    profile_dir: `/tmp/fake-profiles/${name}`
+  }))));
   process.exit(0);
 }
 const command = `${args[0]} ${args[1]}`;
+if (process.env.GFLOW_FAKE_FAIL_UNUSUAL === '1' && ['image', 'video'].includes(args[0])) {
+  console.log(JSON.stringify({
+    status: 'fail',
+    succeeded: false,
+    error: { message: 'RPC batchexecute failed: PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC' }
+  }));
+  process.exit(1);
+}
 if (args[0] === 'image') {
   const dir = outDir();
   const count = Number(argValue('--count') || argValue('-n') || 1);
