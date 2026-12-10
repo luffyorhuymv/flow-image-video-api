@@ -645,6 +645,16 @@ function bindEvents() {
   $('clearSelectionBtn').addEventListener('click', () => { state.selectedAsset = null; state.selectedJob = null; renderAssets(); renderInspector(); });
   $('addAccountBtn').addEventListener('click', () => startAddAccount().catch((e) => toast(e.message)));
   $('loginCloseBtn').addEventListener('click', () => closeLoginModal());
+  $('loginFullBtn').addEventListener('click', () => {
+    const modal = $('loginModal').querySelector('.modal');
+    if (document.fullscreenElement) document.exitFullscreen();
+    else modal.requestFullscreen?.();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    $('loginFullBtn').textContent = document.fullscreenElement ? 'Thoát full' : 'Toàn màn hình';
+    // noVNC rescales on window resize; fullscreen changes the viewport too
+    window.dispatchEvent(new Event('resize'));
+  });
   $('loginAbortBtn').addEventListener('click', async () => {
     try { await api('/api/profiles/login-remote', { method: 'DELETE' }); } catch {}
     closeLoginModal();

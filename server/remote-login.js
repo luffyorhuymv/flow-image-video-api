@@ -91,7 +91,7 @@ export function createRemoteLoginManager({ db }) {
     const env = { ...childEnv(), DISPLAY };
     // If a display server already exists on DISPLAY, this Xvfb exits immediately — that is fine,
     // x11vnc will validate the display when it connects.
-    const xvfb = spawn('Xvfb', [DISPLAY, '-screen', '0', '1280x800x24'], { stdio: 'ignore', env });
+    const xvfb = spawn('Xvfb', [DISPLAY, '-screen', '0', '1920x1080x24'], { stdio: 'ignore', env });
     xvfb.on('error', () => {});
 
     const x11vnc = spawn('x11vnc', ['-display', DISPLAY, '-forever', '-shared', '-rfbport', String(VNC_PORT), '-nopw', '-localhost', '-quiet'], { stdio: ['ignore', 'ignore', 'pipe'], env });
