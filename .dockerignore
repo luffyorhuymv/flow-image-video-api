@@ -1,0 +1,61 @@
+# Keep the build context small — the image only needs the studio server sources,
+# which the Dockerfile COPYs explicitly. Everything else is noise or secrets.
+
+.git
+node_modules
+venv
+videos
+tmp
+public/**/*.png
+
+# Browser profiles and session material — never bake these into an image.
+flow-automation-profile
+flow-browser-profile
+temp-test-profile
+cookies.txt
+cookies.example.txt
+flow_session.json
+config.json
+
+# Debug captures and screenshots
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+*.webm
+*.log
+capture-flow-*.json
+debug_*
+error_*
+test_image.json
+test_video.json
+
+# Legacy servers and one-off scripts not used by the studio server
+server.cjs
+server.js
+flow_*.js
+flow_*.py
+flow_api_client/
+flow_api_server.js
+process_queue.js
+submit_result.cjs
+copy_chrome_profile.cjs
+test_*.cjs
+test_*.py
+*.bat
+*.sh
+!docker/entrypoint.sh
+
+# Docs and misc
+docs
+examples
+extension-capture
+.mimosa
+.superpowers
+*.md
+!docker/README.md
+commit_msg.txt
+docker-compose.yml
+.dockerignore
+Dockerfile

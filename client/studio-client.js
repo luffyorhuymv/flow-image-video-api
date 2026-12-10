@@ -28,6 +28,9 @@ const MIME_BY_EXT = {
   '.mov': 'video/quicktime',
   '.webm': 'video/webm'
 };
+const EXT_BY_MIME = Object.fromEntries(
+  Object.entries(MIME_BY_EXT).filter(([ext]) => ext !== '.jpeg').map(([ext, mime]) => [mime, ext])
+);
 
 export class StudioApiError extends Error {
   constructor(message, { status = 0, details = null, body = null } = {}) {
@@ -196,6 +199,10 @@ export class StudioClient {
       throw new StudioApiError(`Download failed with HTTP ${response.status}`, { status: response.status });
     }
     const buffer = Buffer.from(await response.arrayBuffer());
+    if (!path.extname(destPath)) {
+      const ext = EXT_BY_MIME[(response.headers.get('content-type') || '').split(';')[0].trim()];
+      if (ext) destPath += ext;
+    }
     fs.mkdirSync(path.dirname(path.resolve(destPath)), { recursive: true });
     fs.writeFileSync(destPath, buffer);
     return { path: destPath, size: buffer.length };

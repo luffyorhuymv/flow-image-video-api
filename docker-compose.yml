@@ -1,0 +1,73 @@
+# gFlow Studio in Docker — studio server + gflow-cli + real Chrome under Xvfb.
+#
+# The container is disposable; the volume is not. Everything that identifies you —
+# the Google session, Chrome profiles, gflow's SQLite catalog — plus all generated
+# media and the studio database live in the `gflow-data` volume, so the image can
+# be rebuilt or upgraded without signing in again.
+#
+# Quick start:
+#   1. cp docker/.env.example .env   (or export the vars) — set FLOW_UI_TOKEN
+#   2. docker compose build
+#   3. Sign in ONCE — see "Authentication" in docker/README.md. Either:
+#        docker compose run --rm login          (interactive Google sign-in over VNC)
+#      or copy an existing Linux gflow-cli profile into the volume.
+#      NOTE: a profile copied from WINDOWS does not work — Chrome seals its cookie
+#      store with DPAPI, bound to the Windows user account.
+#   4. docker compose up -d studio
+#   5. curl -H "Authorization: Bearer $FLOW_UI_TOKEN" http://127.0.0.1:8789/api/health
+
+services:
+  # The studio server — the always-on service.
+  studio:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: gflow-studio:local
+    restart: unless-stopped
+    volumes:
+      - gflow-data:/data
+    environment:
+      # REQUIRED — the server refuses to start on a non-loopback host without it.
+      FLOW_UI_TOKEN: ${FLOW_UI_TOKEN:?set FLOW_UI_TOKEN in .env or the environment first}
+    ports:
+      # Loopback only by default. Expose through Tailscale Serve or a reverse proxy
+      # with TLS; do not publish on a public interface — the token is the only guard.
+      - "127.0.0.1:8789:8789"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-H", "Authorization: Bearer ${FLOW_UI_TOKEN}", "http://127.0.0.1:8789/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # One-time interactive Google sign-in, on a headless server, through VNC.
+  #
+  #   docker compose run --rm --service-ports login
+  #
+  # then connect a VNC client to 127.0.0.1:5900 (localhost-only publishing; use
+  # `ssh -L 5900:127.0.0.1:5900 user@server` on a remote box) and complete the
+  # Google sign-in in the Chrome window that appears. Set VNC_PASSWORD in .env —
+  # without it the display has no password at all.
+  login:
+    image: gflow-studio:local
+    volumes:
+      - gflow-data:/data
+    environment:
+      START_X11VNC: "1"
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
+    ports:
+      - "127.0.0.1:5900:5900"
+    command: ["gflow", "auth", "login", "--browser", "chrome"]
+
+  # Ad-hoc gflow CLI against the same volume, e.g.:
+  #   docker compose run --rm gflow gflow auth status
+  #   docker compose run --rm gflow gflow credits user      # read-only, $0
+  #   docker compose run --rm gflow gflow auth renew        # headless session refresh
+  gflow:
+    image: gflow-studio:local
+    volumes:
+      - gflow-data:/data
+    command: ["gflow", "auth", "status"]
+
+volumes:
+  gflow-data:

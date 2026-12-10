@@ -8,9 +8,12 @@ USAGE
   node cli/gflow-studio.js <command> [args] [options]
 
 GLOBAL OPTIONS
-  --url <url>          Studio base URL   (env GFLOW_STUDIO_URL, default http://127.0.0.1:8788)
-  --token <token>      API token         (env FLOW_UI_TOKEN)
+  --url <url>          Studio base URL   (env GFLOW_STUDIO_URL, default http://127.0.0.1:8789)
+  --token <token>      API token         (env FLOW_UI_TOKEN, else file FLOW_UI_TOKEN_FILE,
+                                          else %LOCALAPPDATA%/gflow-studio-ui/ui-token.txt)
   --compact            Print single-line JSON (default: pretty 2-space JSON)
+
+  Use --key=value for values that start with "--" (e.g. --prompt="--style noir").
 
 OUTPUT
   Every command prints a JSON object to stdout. Errors print {"error":{...}} to stderr
@@ -96,8 +99,6 @@ EXAMPLES
       --script-file script.txt --auto && node cli/gflow-studio.js run wait <runId>
 `;
 
-const JOB_TERMINAL = new Set(['success', 'partial', 'failed', 'stopped', 'timeout', 'interrupted', 'skipped']);
-const RUN_TERMINAL = new Set(['success', 'partial', 'failed', 'stopped']);
 const RUN_OK = new Set(['success', 'partial']);
 const JOB_OK = new Set(['success', 'partial']);
 
@@ -107,14 +108,16 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg.startsWith('--')) {
-      const key = arg.slice(2);
-      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
-        const value = argv[i + 1];
+      const eq = arg.indexOf('=');
+      const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      let value = true;
+      if (eq !== -1) {
+        value = arg.slice(eq + 1);
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+        value = argv[i + 1];
         i += 1;
-        flags[key] = flags[key] === undefined ? value : [].concat(flags[key], value);
-      } else {
-        flags[key] = true;
       }
+      flags[key] = flags[key] === undefined || value === true ? value : [].concat(flags[key], value);
     } else {
       positional.push(arg);
     }
@@ -126,6 +129,15 @@ function flag(flags, name) {
   return flags[name];
 }
 
+function requireValue(value, label) {
+  if (value === undefined || value === true || value === '') throw new StudioApiError(`Missing required ${label}.`);
+  return value;
+}
+
+function requireFlag(flags, name) {
+  return requireValue(flags[name], `--${name} <value>`);
+}
+
 function flagList(flags, name) {
   const value = flags[name];
   if (value === undefined) return [];
@@ -134,7 +146,8 @@ function flagList(flags, name) {
 
 function flagNum(flags, name) {
   const value = flags[name];
-  if (value === undefined || value === true) return undefined;
+  if (value === undefined) return undefined;
+  if (value === true) throw new StudioApiError(`--${name} requires a value.`);
   const n = Number(value);
   if (!Number.isFinite(n)) throw new StudioApiError(`--${name} must be a number.`);
   return n;
@@ -202,6 +215,7 @@ async function main() {
   const compact = Boolean(flags.compact);
   let out;
   let exitCode = 0;
+  const id = () => requireValue(rest[0], `<id> argument (usage: ${group} ${command} <id> ...)`);
 
   switch (`${group} ${command || ''}`.trim()) {
     case 'health': out = await client.health(); break;
@@ -216,51 +230,52 @@ async function main() {
     case 'workspace list': out = await client.listWorkspaces(); break;
     case 'workspace create': {
       out = await client.createWorkspace({
-        name: flag(flags, 'name'),
+        name: requireFlag(flags, 'name'),
         description: flag(flags, 'description') || '',
         defaultSettings: readJsonFlag(flags, 'settings-json') || {}
       });
       break;
     }
-    case 'workspace get': out = await client.getWorkspace(rest[0]); break;
+    case 'workspace get': out = await client.getWorkspace(id()); break;
     case 'workspace update': {
       const fields = {};
       if (flags.name !== undefined) fields.name = flag(flags, 'name');
       if (flags.description !== undefined) fields.description = flag(flags, 'description');
       const settings = readJsonFlag(flags, 'settings-json');
       if (settings !== undefined) fields.defaultSettings = settings;
-      out = await client.updateWorkspace(rest[0], fields);
+      out = await client.updateWorkspace(id(), fields);
       break;
     }
-    case 'workspace archive': out = await client.archiveWorkspace(rest[0]); break;
+    case 'workspace archive': out = await client.archiveWorkspace(id()); break;
 
-    case 'template list': out = await client.listTemplates(flag(flags, 'workspace')); break;
+    case 'template list': out = await client.listTemplates(requireFlag(flags, 'workspace')); break;
     case 'template create': {
-      out = await client.createTemplate(flag(flags, 'workspace'), { name: flag(flags, 'name'), body: flag(flags, 'body') });
+      out = await client.createTemplate(requireFlag(flags, 'workspace'), { name: requireFlag(flags, 'name'), body: requireFlag(flags, 'body') });
       break;
     }
     case 'template update': {
       const fields = {};
       if (flags.name !== undefined) fields.name = flag(flags, 'name');
       if (flags.body !== undefined) fields.body = flag(flags, 'body');
-      out = await client.updateTemplate(rest[0], fields);
+      out = await client.updateTemplate(id(), fields);
       break;
     }
-    case 'template delete': out = await client.deleteTemplate(rest[0]); break;
+    case 'template delete': out = await client.deleteTemplate(id()); break;
 
-    case 'asset list': out = await client.listAssets(flag(flags, 'workspace'), { kind: flag(flags, 'kind') }); break;
+    case 'asset list': out = await client.listAssets(requireFlag(flags, 'workspace'), { kind: flag(flags, 'kind') }); break;
     case 'asset upload': {
       if (!rest.length) throw new StudioApiError('Usage: asset upload --workspace <id> <file> [file...]');
-      out = await client.uploadAssets(flag(flags, 'workspace'), rest);
+      out = await client.uploadAssets(requireFlag(flags, 'workspace'), rest);
       break;
     }
-    case 'asset delete': out = await client.deleteAsset(rest[0]); break;
+    case 'asset delete': out = await client.deleteAsset(id()); break;
     case 'asset download': {
-      out = await client.downloadAsset(rest[0], flag(flags, 'out') || `${rest[0]}`);
+      out = await client.downloadAsset(id(), flag(flags, 'out') || `${id()}`);
       break;
     }
     case 'asset action': {
-      const action = flag(flags, 'action');
+      const action = requireFlag(flags, 'action');
+      requireFlag(flags, 'profile');
       const settings = {};
       if (flags.scale !== undefined) settings.scale = flag(flags, 'scale');
       if (flags.prompt !== undefined) settings.prompt = flag(flags, 'prompt');
@@ -274,7 +289,7 @@ async function main() {
         settings.refs = [...flagList(flags, 'ref'), ...csvList(flags.refs)];
       }
       if (flags['asset-ids'] !== undefined) settings.assetIds = csvList(flags['asset-ids']);
-      out = await client.assetAction(rest[0], action, {
+      out = await client.assetAction(id(), action, {
         profile: flag(flags, 'profile'),
         settings,
         acknowledgeCredits: Boolean(flags['ack-credits'])
@@ -293,7 +308,7 @@ async function main() {
         promptList.push(...fs.readFileSync(String(flags['prompts-file']), 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
       }
       const input = {
-        mode: flag(flags, 'mode'),
+        mode: requireFlag(flags, 'mode'),
         prompt: promptList.length === 1 ? promptList[0] : undefined,
         prompts: promptList.length > 1 ? promptList : undefined,
         model: flag(flags, 'model'),
@@ -307,19 +322,20 @@ async function main() {
         endFrame: flag(flags, 'end-frame')
       };
       if (!promptList.length) throw new StudioApiError('At least one --prompt or --prompts-file is required.');
+      if (promptList.some((p) => p === true)) throw new StudioApiError('--prompt requires a value (use --prompt="..." for values starting with "--").');
       out = await client.createRun({
-        workspaceId: flag(flags, 'workspace'),
+        workspaceId: requireFlag(flags, 'workspace'),
         kind: 'generation',
         input,
-        settings: { profile: flag(flags, 'profile') },
+        settings: { profile: requireFlag(flags, 'profile') },
         idempotencyKey: flag(flags, 'idempotency-key') || null
       });
       break;
     }
     case 'run storyboard': {
       out = await client.createStoryboardRun({
-        workspaceId: flag(flags, 'workspace'),
-        profile: flag(flags, 'profile'),
+        workspaceId: requireFlag(flags, 'workspace'),
+        profile: requireFlag(flags, 'profile'),
         script: readScript(flags),
         parseMode: flag(flags, 'parse-mode') || 'structured',
         storyboardMode: flags.auto ? 'auto' : 'review',
@@ -336,19 +352,20 @@ async function main() {
       break;
     }
     case 'run list': out = await client.listRuns({ workspaceId: flag(flags, 'workspace') }); break;
-    case 'run get': out = await client.getRun(rest[0]); break;
-    case 'run submit': out = await client.submitRun(rest[0]); break;
-    case 'run continue': out = await client.continueRun(rest[0]); break;
-    case 'run stop': out = await client.stopRun(rest[0]); break;
-    case 'run assemble': out = await client.assembleRun(rest[0]); break;
+    case 'run get': out = await client.getRun(id()); break;
+    case 'run submit': out = await client.submitRun(id()); break;
+    case 'run continue': out = await client.continueRun(id()); break;
+    case 'run stop': out = await client.stopRun(id()); break;
+    case 'run assemble': out = await client.assembleRun(id()); break;
     case 'run wait': {
-      const run = await client.waitForRun(rest[0], {
+      const untilList = flags.until === undefined ? [] : csvList(requireValue(flags.until, '--until <status>'));
+      const run = await client.waitForRun(id(), {
         timeoutMs: flagNum(flags, 'timeout-ms') ?? undefined,
         pollMs: flagNum(flags, 'poll-ms') ?? undefined,
-        until: flags.until ? csvList(flags.until) : null
+        until: untilList.length ? untilList : null
       });
       out = { run };
-      exitCode = RUN_OK.has(run.status) || (flags.until && csvList(flags.until).includes(run.status)) ? 0 : 3;
+      exitCode = RUN_OK.has(run.status) || untilList.includes(run.status) ? 0 : 3;
       break;
     }
 
@@ -361,15 +378,15 @@ async function main() {
       if (flags.duration !== undefined) fields.duration = flagNum(flags, 'duration');
       if (flags.enabled !== undefined) fields.enabled = flagBool(flags, 'enabled');
       if (flags.refs !== undefined) fields.references = csvList(flags.refs);
-      out = await client.updateScene(rest[0], fields);
+      out = await client.updateScene(id(), fields);
       break;
     }
-    case 'scene select-image': out = await client.selectSceneImage(rest[0], flag(flags, 'asset')); break;
+    case 'scene select-image': out = await client.selectSceneImage(id(), requireFlag(flags, 'asset')); break;
 
     case 'job list': out = await client.listJobs(); break;
-    case 'job get': out = await client.getJob(rest[0]); break;
+    case 'job get': out = await client.getJob(id()); break;
     case 'job wait': {
-      const job = await client.waitForJob(rest[0], {
+      const job = await client.waitForJob(id(), {
         timeoutMs: flagNum(flags, 'timeout-ms') ?? undefined,
         pollMs: flagNum(flags, 'poll-ms') ?? undefined
       });
@@ -379,7 +396,7 @@ async function main() {
     }
     case 'job download': {
       if (!flags.name) throw new StudioApiError('Usage: job download <id> --name <filename> --out <path>');
-      out = await client.downloadJobFile(rest[0], flag(flags, 'name'), flag(flags, 'out') || flag(flags, 'name'));
+      out = await client.downloadJobFile(id(), flag(flags, 'name'), flag(flags, 'out') || flag(flags, 'name'));
       break;
     }
 
