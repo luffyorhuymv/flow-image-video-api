@@ -464,8 +464,23 @@ async function connectVnc() {
     if (state.rfb) { try { state.rfb.disconnect(); } catch {} }
     state.rfb = new RFB(screen, url, {});
     state.rfb.scaleViewport = true;
-    state.rfb.addEventListener('connect', () => { $('loginStatus').textContent = 'Đã kết nối — đăng nhập Google trong màn hình bên dưới.'; const empty = $('novncEmpty'); if (empty) empty.remove(); });
-    state.rfb.addEventListener('disconnect', () => { if (!$('loginModal').hidden) $('loginStatus').textContent = 'Mất kết nối màn hình xa.'; });
+    state.rfb.addEventListener('connect', () => {
+      state.vncRetries = 0;
+      $('loginStatus').textContent = 'Đã kết nối — đăng nhập Google trong màn hình bên dưới.';
+      const empty = $('novncEmpty'); if (empty) empty.remove();
+    });
+    state.rfb.addEventListener('disconnect', () => {
+      if ($('loginModal').hidden) return;
+      // x11vnc needs a few seconds to come up after the session starts, and
+      // wifi/tailnet blips happen — retry instead of giving up immediately.
+      state.vncRetries = (state.vncRetries || 0) + 1;
+      if (state.vncRetries <= 10) {
+        $('loginStatus').textContent = `Đang kết nối lại màn hình xa… (lần ${state.vncRetries})`;
+        setTimeout(() => { if (!$('loginModal').hidden) connectVnc(); }, 2000);
+      } else {
+        $('loginStatus').textContent = 'Mất kết nối màn hình xa. Đóng hộp này rồi bấm Thêm lại để nối lại phiên.';
+      }
+    });
   } catch (error) {
     $('loginStatus').textContent = `Không tải được noVNC: ${error.message}`;
   }

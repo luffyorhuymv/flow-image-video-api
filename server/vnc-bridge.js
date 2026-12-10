@@ -25,24 +25,51 @@ export function attachVncBridge(server, { validateRequest, isActive, vncPort }) 
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const tcp = net.connect(vncPort, '127.0.0.1');
+      let tcp = null;
       let open = false;
+      let closed = false;
+      let attempts = 0;
+      const pending = [];
 
       const closeBoth = () => {
+        if (closed) return;
+        closed = true;
         try { ws.close(); } catch {}
-        try { tcp.destroy(); } catch {}
+        try { tcp?.destroy(); } catch {}
       };
 
-      tcp.once('connect', () => { open = true; });
-      tcp.on('data', (chunk) => {
-        if (ws.readyState === ws.OPEN) ws.send(chunk, { binary: true });
-      });
-      tcp.on('error', closeBoth);
-      tcp.on('close', closeBoth);
+      // x11vnc needs a few seconds to bind its port after the session starts.
+      // Clients connecting in that window must not be dropped — retry the TCP
+      // connect and buffer their input instead.
+      const connect = () => {
+        if (closed) return;
+        attempts++;
+        tcp = net.connect(vncPort, '127.0.0.1');
+        tcp.once('connect', () => {
+          open = true;
+          for (const data of pending) tcp.write(data);
+          pending.length = 0;
+        });
+        tcp.on('data', (chunk) => {
+          if (ws.readyState === ws.OPEN) ws.send(chunk, { binary: true });
+        });
+        tcp.once('error', () => {
+          if (!open && attempts < 40 && !closed) {
+            setTimeout(connect, 500);
+          } else {
+            closeBoth();
+          }
+        });
+        tcp.on('close', () => {
+          if (open) closeBoth();
+        });
+      };
+      connect();
 
       ws.on('message', (data, isBinary) => {
-        if (!open || !isBinary) return;
-        tcp.write(data);
+        if (!isBinary) return;
+        if (open) tcp.write(data);
+        else if (pending.length < 512) pending.push(Buffer.from(data));
       });
       ws.on('close', closeBoth);
       ws.on('error', closeBoth);
