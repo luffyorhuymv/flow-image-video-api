@@ -464,6 +464,10 @@ async function connectVnc() {
     if (state.rfb) { try { state.rfb.disconnect(); } catch {} }
     state.rfb = new RFB(screen, url, {});
     state.rfb.scaleViewport = true;
+    state.rfb.addEventListener('clipboard', (event) => {
+      const text = event?.detail?.text;
+      if (typeof text === 'string' && text) $('vncClipInput').value = text;
+    });
     state.rfb.addEventListener('connect', () => {
       state.vncRetries = 0;
       $('loginStatus').textContent = 'Đã kết nối — đăng nhập Google trong màn hình bên dưới.';
@@ -649,6 +653,31 @@ function bindEvents() {
     const modal = $('loginModal').querySelector('.modal');
     if (document.fullscreenElement) document.exitFullscreen();
     else modal.requestFullscreen?.();
+  });
+  $('vncClipBtn').addEventListener('click', () => {
+    const text = $('vncClipInput').value;
+    if (!text) return;
+    if (!state.rfb) { toast('Chưa kết nối màn hình xa.'); return; }
+    state.rfb.clipboardPasteFrom(text);
+    $('loginStatus').textContent = 'Đã gửi clipboard — click vào màn hình xa rồi Ctrl+V.';
+  });
+  $('vncTypeBtn').addEventListener('click', async () => {
+    const text = $('vncClipInput').value;
+    if (!text) return;
+    if (!state.rfb) { toast('Chưa kết nối màn hình xa.'); return; }
+    $('loginStatus').textContent = 'Đang gõ vào màn hình xa…';
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      let keysym;
+      if (cp >= 0x20 && cp <= 0x7e) keysym = cp;
+      else keysym = 0x01000000 + cp;
+      state.rfb.sendKey(keysym, null);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    $('loginStatus').textContent = 'Đã gõ xong.';
+  });
+  $('vncClipInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); $('vncClipBtn').click(); }
   });
   document.addEventListener('fullscreenchange', () => {
     $('loginFullBtn').textContent = document.fullscreenElement ? 'Thoát full' : 'Toàn màn hình';
