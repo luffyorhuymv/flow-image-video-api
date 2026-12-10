@@ -127,6 +127,16 @@ export function createDb(dbPath) {
 
     CREATE INDEX IF NOT EXISTS idx_assets_workspace ON assets(workspace_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_assets_run ON assets(run_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      key_hash TEXT NOT NULL UNIQUE,
+      key_prefix TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT,
+      revoked_at TEXT
+    );
   `);
   return db;
 }

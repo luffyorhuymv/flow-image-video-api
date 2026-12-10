@@ -60,7 +60,40 @@ curl -s -H "$AUTH" $BASE/api/profiles
 curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"profile":"ten-profile"}' \
   $BASE/api/profiles/login
+
+# Login từ xa qua web UI (chỉ server Linux có xvfb+x11vnc) — mở phiên noVNC,
+# user hoàn tất sign-in ngay trong trình duyệt của mình.
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"profile":"ten-profile"}' \
+  $BASE/api/profiles/login-remote
+curl -s -H "$AUTH" $BASE/api/profiles/login-remote/status
+curl -s -X DELETE -H "$AUTH" $BASE/api/profiles/login-remote   # huỷ phiên
+
+# Đồng bộ session Google đã có sang server này (import cookie đã giải mã qua CDP).
+# Thường chạy từ scripts/sync-cookies.mjs trên máy nguồn, không tự curl.
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"cookies":[{"name":"SID","value":"...","domain":".google.com"}]}' \
+  $BASE/api/profiles/ten-profile/import-cookies
 ```
+
+### 3.1b. API keys (chỉ master token)
+
+Key dạng `gfsk_...`, hiện plaintext đúng một lần lúc tạo. Key có đủ quyền như
+master token trừ việc quản lý key — các endpoint dưới đây bắt buộc master token.
+
+```bash
+# Tạo key — response chứa plaintext key duy nhất một lần
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"name":"may-ca-nhan"}' $BASE/api/keys
+
+# Liệt kê (không bao giờ lộ hash/key)
+curl -s -H "$AUTH" $BASE/api/keys
+
+# Thu hồi (soft revoke, hiệu lực ngay)
+curl -s -X DELETE -H "$AUTH" $BASE/api/keys/<keyId>
+```
+
+Máy khác trong tailnet dùng key y hệt token: `-H "Authorization: Bearer gfsk_..."` hoặc `-H "x-api-key: gfsk_..."`.
 
 ### 3.2. Workspaces
 
@@ -336,7 +369,9 @@ Token: giống token máy Windows (cùng 1 token)
 - systemd service `gflow-studio` (auto-start khi boot, auto-restart): `sudo systemctl status gflow-studio`
 - Code: `/home/huy/gflow-studio`, output: `/home/huy/gflow-studio-output`
 - Profile gflow: `luffyorhuy-02` (account jsjsbsisvsh, 250 credits lúc setup)
-- Xác thực lại session nếu hết hạn: `gflow auth renew` chạy headless được; nếu cần login lại hoàn toàn thì phải mở browser trên laptop (có thể dựng lại x11vnc+noVNC như lần đầu)
+- Xác thực lại session nếu hết hạn: `gflow auth renew` chạy headless được; nếu cần login lại hoàn toàn thì dùng nút **Thêm tài khoản** trong web UI (remote login qua noVNC, cần `sudo apt install xvfb x11vnc` trên laptop) — không cần SSH nữa
+- Đồng bộ session Google từ máy Windows sang laptop: `node scripts/sync-cookies.mjs --profile luffyorhuy-02 --to http://100.86.112.125:8789` (chạy khi gflow rảnh; nếu Google từ chối session transplant thì fallback sang remote login)
+- Tạo API key cho máy khác trong tailnet: panel **API keys** trong web UI hoặc `POST /api/keys` (mục 3.1b)
 - Caveat: sau khi laptop reboot, cookie X11 thay đổi — các thao tác cần browser UI có thể phải merge lại cookie; generation direct-HTTP không ảnh hưởng
 
 CLI/Client trỏ sang laptop bằng env:

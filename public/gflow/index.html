@@ -40,6 +40,21 @@
           <div class="panel-head"><div><h2>Mẫu prompt</h2><p>Lưu trong workspace</p></div><button id="saveTemplateBtn" class="mini-btn" type="button">Lưu prompt</button></div>
           <div id="templateList" class="template-list"></div>
         </section>
+
+        <section class="panel">
+          <div class="panel-head"><div><h2>Tài khoản</h2><p>Google profiles trên server</p></div><button id="addAccountBtn" class="mini-btn" type="button">Thêm</button></div>
+          <div id="accountList" class="account-list"></div>
+        </section>
+
+        <section class="panel" id="keysPanel">
+          <div class="panel-head"><div><h2>API keys</h2><p>Cho máy khác trong tailnet</p></div><button id="newKeyBtn" class="mini-btn" type="button">Tạo key</button></div>
+          <form id="keyForm" class="stack-form" hidden><input id="keyName" maxlength="80" placeholder="Tên key (vd: may-ca-nhan)" required><button class="button button-primary" type="submit">Tạo key</button></form>
+          <div id="keyReveal" class="key-reveal" hidden>
+            <p class="hint">Key chỉ hiện một lần — copy ngay:</p>
+            <div class="key-reveal-row"><code id="keyRevealValue"></code><button id="keyCopyBtn" class="mini-btn" type="button">Copy</button></div>
+          </div>
+          <div id="keyList" class="key-list"></div>
+        </section>
       </aside>
 
       <section class="center-stage">
@@ -100,6 +115,15 @@
     </main>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="loginModal" class="modal-backdrop" hidden>
+    <div class="modal">
+      <div class="panel-head"><div><h2>Đăng nhập Google trên server</h2><p id="loginModalSub">Hoàn tất sign-in trong màn hình bên dưới</p></div><button id="loginCloseBtn" class="mini-btn" type="button">Đóng</button></div>
+      <div id="novncScreen" class="novnc-screen"><div class="empty" id="novncEmpty">Đang kết nối màn hình xa…</div></div>
+      <div class="action-row"><span id="loginStatus" class="hint"></span><button id="loginAbortBtn" class="button button-danger" type="button">Huỷ phiên</button></div>
+    </div>
+  </div>
+
   <script type="module" src="app.js"></script>
 </body>
 </html>

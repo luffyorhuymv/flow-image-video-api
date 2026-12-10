@@ -12,7 +12,11 @@ const state = {
   selectedJob: null,
   selectedRefs: new Set(),
   parsedScenes: [],
-  composer: 'generate'
+  composer: 'generate',
+  health: null,
+  keys: [],
+  rfb: null,
+  loginPoll: null
 };
 
 const IMAGE_MODELS = ['nano2', 'nano21', 'nano-pro', 'nano2-lite', 'image4'];
@@ -82,6 +86,7 @@ function fillSelect(select, values, selected) {
 async function loadHealth() {
   try {
     const health = await api('/api/health');
+    state.health = health;
     const pill = $('healthPill');
     pill.className = `pill ${health.ok ? 'pill-ok' : 'pill-bad'}`;
     pill.textContent = health.ok ? `gflow ${health.gflowVersion}` : 'gflow không khả dụng';
@@ -99,6 +104,7 @@ async function loadProfiles() {
     const old = localStorage.getItem('gflow-profile') || names[0];
     $('profileSelect').innerHTML = names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
     if (names.includes(old)) $('profileSelect').value = old;
+    renderAccounts();
   } catch (error) {
     toast(error.message);
   }
@@ -409,6 +415,112 @@ async function assetAction(action) {
   await loadQueue();
 }
 
+function renderAccounts() {
+  $('accountList').innerHTML = state.profiles.map((p) => {
+    const name = p.name || p.profile || '';
+    const signed = Boolean(p.cookies_present);
+    return `<div class="account-item">
+      <div class="item-title"><span><span class="dot ${signed ? 'dot-ok' : 'dot-bad'}"></span>${esc(name)}${p.is_default ? ' <span class="item-sub">mặc định</span>' : ''}</span></div>
+      <div class="account-email">${esc(p.google_account || (signed ? 'đã có session' : 'chưa đăng nhập'))}</div>
+    </div>`;
+  }).join('') || '<div class="empty">Chưa có tài khoản nào.</div>';
+}
+
+function closeLoginModal() {
+  $('loginModal').hidden = true;
+  if (state.rfb) {
+    try { state.rfb.disconnect(); } catch {}
+    state.rfb = null;
+  }
+  clearInterval(state.loginPoll);
+  state.loginPoll = null;
+}
+
+async function connectVnc() {
+  const screen = $('novncScreen');
+  try {
+    const { default: RFB } = await import('/novnc/core/rfb.js');
+    if ($('loginModal').hidden) return;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const url = `${proto}://${location.host}/ws/vnc?token=${encodeURIComponent(state.token)}`;
+    if (state.rfb) { try { state.rfb.disconnect(); } catch {} }
+    state.rfb = new RFB(screen, url, {});
+    state.rfb.scaleViewport = true;
+    state.rfb.addEventListener('connect', () => { $('loginStatus').textContent = 'Đã kết nối — đăng nhập Google trong màn hình bên dưới.'; const empty = $('novncEmpty'); if (empty) empty.remove(); });
+    state.rfb.addEventListener('disconnect', () => { if (!$('loginModal').hidden) $('loginStatus').textContent = 'Mất kết nối màn hình xa.'; });
+  } catch (error) {
+    $('loginStatus').textContent = `Không tải được noVNC: ${error.message}`;
+  }
+}
+
+function pollLoginStatus() {
+  clearInterval(state.loginPoll);
+  state.loginPoll = setInterval(async () => {
+    try {
+      const status = await api('/api/profiles/login-remote/status');
+      if (status.state === 'done' || status.verified) {
+        toast(`Đăng nhập thành công: ${status.profile || ''}`);
+        closeLoginModal();
+        await loadProfiles();
+      } else if (status.state === 'expired') {
+        $('loginStatus').textContent = 'Phiên hết hạn sau 10 phút. Thử lại.';
+      } else if (status.state === 'failed') {
+        $('loginStatus').textContent = 'Phiên đã bị huỷ.';
+      } else if (status.state === 'ready' && $('loginStatus').textContent === '') {
+        $('loginStatus').textContent = `Phiên còn ~${status.expiresInSec}s.`;
+      }
+    } catch {}
+  }, 5000);
+}
+
+async function openLoginModal() {
+  $('loginModal').hidden = false;
+  $('loginStatus').textContent = '';
+  await connectVnc();
+  pollLoginStatus();
+}
+
+async function startAddAccount() {
+  const status = await api('/api/profiles/login-remote/status').catch(() => null);
+  if (status?.state === 'ready') {
+    await openLoginModal();
+    return;
+  }
+  const name = prompt('Tên profile mới (chữ, số, gạch ngang):');
+  if (!name || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name.trim())) {
+    if (name) toast('Tên không hợp lệ.');
+    return;
+  }
+  if (state.health?.remoteLogin?.ok) {
+    await api('/api/profiles/login-remote', { method: 'POST', body: JSON.stringify({ profile: name.trim() }) });
+    await openLoginModal();
+  } else {
+    await api('/api/profiles/login', { method: 'POST', body: JSON.stringify({ profile: name.trim() }) });
+    toast('Chrome đã mở trên máy server — hoàn tất sign-in rồi bấm lại danh sách.');
+    setTimeout(() => loadProfiles(), 15000);
+  }
+}
+
+async function loadKeys() {
+  try {
+    const data = await api('/api/keys');
+    state.keys = data.keys || [];
+    $('keysPanel').hidden = false;
+    renderKeys();
+  } catch (error) {
+    if (/master/i.test(error.message)) $('keysPanel').hidden = true;
+  }
+}
+
+function renderKeys() {
+  $('keyList').innerHTML = (state.keys || []).map((key) => `
+    <div class="key-item ${key.revoked_at ? 'revoked' : ''}">
+      <div class="item-title"><span>${esc(key.name)} <code class="item-sub">${esc(key.key_prefix)}…</code></span>
+      ${key.revoked_at ? '<span class="item-sub">đã thu hồi</span>' : `<button class="mini-btn" type="button" data-revoke-key="${key.id}">Thu hồi</button>`}</div>
+      <div class="key-meta">tạo ${new Date(key.created_at).toLocaleDateString('vi-VN')}${key.last_used_at ? ` • dùng cuối ${new Date(key.last_used_at).toLocaleString('vi-VN')}` : ' • chưa dùng'}</div>
+    </div>`).join('') || '<div class="empty">Chưa có key nào.</div>';
+}
+
 function bindEvents() {
   $('tokenForm').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -462,6 +574,13 @@ function bindEvents() {
       await api(`/api/scenes/${sceneId}/select-image`, { method: 'POST', body: JSON.stringify({ assetId }) });
       if (state.selectedRun) await selectRun(state.selectedRun.id, true);
     }
+    const revokeBtn = e.target.closest('[data-revoke-key]');
+    if (revokeBtn) {
+      const key = (state.keys || []).find((k) => k.id === revokeBtn.dataset.revokeKey);
+      if (!key || !confirm(`Thu hồi key "${key.name}"? Máy đang dùng key này sẽ mất quyền ngay.`)) return;
+      await api(`/api/keys/${key.id}`, { method: 'DELETE' });
+      await loadKeys();
+    }
   });
   document.addEventListener('change', (e) => {
     const ref = e.target.closest('.ref-choice input');
@@ -491,6 +610,32 @@ function bindEvents() {
   $('createStoryboardBtn').addEventListener('click', () => createStoryboardRun().catch((e) => toast(e.message)));
   $('refreshRunsBtn').addEventListener('click', () => loadRuns());
   $('clearSelectionBtn').addEventListener('click', () => { state.selectedAsset = null; state.selectedJob = null; renderAssets(); renderInspector(); });
+  $('addAccountBtn').addEventListener('click', () => startAddAccount().catch((e) => toast(e.message)));
+  $('loginCloseBtn').addEventListener('click', () => closeLoginModal());
+  $('loginAbortBtn').addEventListener('click', async () => {
+    try { await api('/api/profiles/login-remote', { method: 'DELETE' }); } catch {}
+    closeLoginModal();
+  });
+  $('newKeyBtn').addEventListener('click', () => { $('keyForm').hidden = !$('keyForm').hidden; $('keyName').focus(); });
+  $('keyForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('keyName').value.trim();
+    if (!name) return;
+    const data = await api('/api/keys', { method: 'POST', body: JSON.stringify({ name }) });
+    $('keyForm').hidden = true;
+    $('keyName').value = '';
+    $('keyRevealValue').textContent = data.key;
+    $('keyReveal').hidden = false;
+    await loadKeys();
+  });
+  $('keyCopyBtn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('keyRevealValue').textContent);
+      toast('Đã copy key.');
+    } catch {
+      toast('Copy thất bại — hãy copy thủ công.');
+    }
+  });
 }
 
 function setComposer(mode) {
@@ -506,6 +651,7 @@ async function initData() {
   await loadProfiles();
   await loadWorkspaces();
   await loadQueue();
+  await loadKeys();
 }
 
 function init() {

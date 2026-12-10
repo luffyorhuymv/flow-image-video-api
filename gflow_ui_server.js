@@ -20,6 +20,10 @@ import {
   updateRunStatus
 } from './server/pipeline.js';
 import { jobCostKind, validateJobPayload } from './server/command-builders.js';
+import { createApiKey, listApiKeys, lookupApiKey, revokeApiKey } from './server/api-keys.js';
+import { createRemoteLoginManager, remoteLoginSupported } from './server/remote-login.js';
+import { attachVncBridge } from './server/vnc-bridge.js';
+import { importCookies, profileInUse } from './server/cookie-sync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,10 +59,12 @@ const db = createDb(DB_PATH);
 const queueCtx = createQueue(db);
 queueCtx.studioRoot = STUDIO_ROOT;
 recoverInterruptedJobs(queueCtx);
+const remoteLogin = createRemoteLoginManager({ db });
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public', 'gflow')));
+app.use('/novnc', express.static(path.join(__dirname, 'node_modules', '@novnc', 'novnc')));
 
 function now() {
   return new Date().toISOString();
@@ -72,18 +78,50 @@ function notFound(res, message = 'Not found') {
   return res.status(404).json({ error: { message } });
 }
 
-function requireAuth(req, res, next) {
-  if (!AUTH_REQUIRED) return next();
+function extractPresentedToken(req) {
   const authorization = req.headers.authorization || '';
+  const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const apiKey = req.headers['x-api-key'] || '';
   const cookieMatch = String(req.headers.cookie || '').match(/(?:^|;\s*)gflow_token=([^;]+)/);
   const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1]) : '';
-  if (cookieToken === TOKEN) return next();
-  if (authorization === `Bearer ${TOKEN}` || apiKey === TOKEN) {
-    res.setHeader('Set-Cookie', `gflow_token=${encodeURIComponent(TOKEN)}; HttpOnly; SameSite=Lax; Path=/`);
+  let queryToken = '';
+  try {
+    queryToken = new URL(req.url, 'http://localhost').searchParams.get('token') || '';
+  } catch {}
+  return bearer || apiKey || cookieToken || queryToken;
+}
+
+// Returns 'master' | 'key' | null. Key management is master-only; everything
+// else accepts either credential.
+function classifyToken(presented) {
+  if (!presented) return null;
+  if (presented === TOKEN) return 'master';
+  if (lookupApiKey(db, presented)) return 'key';
+  return null;
+}
+
+function requireAuth(req, res, next) {
+  if (!AUTH_REQUIRED) {
+    req.isMaster = true;
     return next();
   }
-  return res.status(401).json({ error: { message: 'Unauthorized: invalid or missing FLOW_UI_TOKEN' } });
+  const presented = extractPresentedToken(req);
+  const kind = classifyToken(presented);
+  if (!kind) {
+    return res.status(401).json({ error: { message: 'Unauthorized: invalid or missing FLOW_UI_TOKEN' } });
+  }
+  req.isMaster = kind === 'master';
+  const cookieMatch = String(req.headers.cookie || '').match(/(?:^|;\s*)gflow_token=([^;]+)/);
+  const fromCookie = cookieMatch && decodeURIComponent(cookieMatch[1]) === presented;
+  if (!fromCookie) {
+    res.setHeader('Set-Cookie', `gflow_token=${encodeURIComponent(presented)}; HttpOnly; SameSite=Lax; Path=/`);
+  }
+  return next();
+}
+
+function requireMaster(req, res, next) {
+  if (!AUTH_REQUIRED || req.isMaster) return next();
+  return res.status(403).json({ error: { message: 'Master token required to manage API keys.' } });
 }
 
 app.use('/api', requireAuth);
@@ -245,8 +283,74 @@ app.get('/api/health', async (req, res) => {
     authRequired: AUTH_REQUIRED,
     queued: queueCtx.queue.length,
     running: db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'").get().n,
-    llmConfigured: hasLlmConfig()
+    llmConfigured: hasLlmConfig(),
+    remoteLogin: remoteLoginSupported()
   });
+});
+
+app.get('/api/keys', requireMaster, (req, res) => {
+  res.json({ keys: listApiKeys(db) });
+});
+
+app.post('/api/keys', requireMaster, (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name || name.length > 80) return badRequest(res, 'Key name is required and must be at most 80 characters.');
+  const result = createApiKey(db, name);
+  if (result.error) return badRequest(res, result.error);
+  res.status(201).json({ id: result.id, key: result.key });
+});
+
+app.delete('/api/keys/:id', requireMaster, (req, res) => {
+  if (!revokeApiKey(db, req.params.id)) return notFound(res, 'API key not found');
+  res.json({ ok: true });
+});
+
+const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+app.post('/api/profiles/login-remote', async (req, res) => {
+  const profile = String(req.body?.profile || '').trim();
+  if (!PROFILE_NAME_RE.test(profile)) {
+    return badRequest(res, 'Profile name must be 1-64 chars: letters, numbers, underscore or dash; must start with a letter or number.');
+  }
+  const result = await remoteLogin.start(profile);
+  if (result.error) return res.status(result.status || 500).json({ error: { message: result.error } });
+  res.status(202).json({ ok: true, profile, status: remoteLogin.status() });
+});
+
+app.get('/api/profiles/login-remote/status', (req, res) => {
+  res.json(remoteLogin.status());
+});
+
+app.delete('/api/profiles/login-remote', (req, res) => {
+  res.json(remoteLogin.abort());
+});
+
+app.post('/api/profiles/:name/import-cookies', async (req, res) => {
+  const profile = String(req.params.name || '').trim();
+  if (!PROFILE_NAME_RE.test(profile)) {
+    return badRequest(res, 'Invalid profile name.');
+  }
+  const cookies = req.body?.cookies;
+  if (!Array.isArray(cookies) || !cookies.length || cookies.length > 500) {
+    return badRequest(res, 'Body must contain 1-500 cookie objects.');
+  }
+  for (const cookie of cookies) {
+    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string' || typeof cookie.domain !== 'string') {
+      return badRequest(res, 'Each cookie requires string fields: name, value, domain.');
+    }
+  }
+  if (remoteLogin.isActive()) {
+    return res.status(409).json({ error: { message: 'A remote login session is active. Finish or abort it first.' } });
+  }
+  if (profileInUse(db, profile)) {
+    return res.status(409).json({ error: { message: `Profile "${profile}" is in use by a running job. Wait for it to finish.` } });
+  }
+  try {
+    const result = await importCookies({ profile, cookies });
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(500).json({ error: { message: String(error?.message || error) } });
+  }
 });
 
 let modelsCache = { at: 0, data: null };
@@ -703,9 +807,18 @@ app.use((error, req, res, next) => {
   next();
 });
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`gFlow Studio UI running at http://${HOST}:${PORT}`);
   console.log(`Studio root: ${STUDIO_ROOT}`);
   console.log(`gflow executable: ${GFLOW_EXE}`);
   if (AUTH_REQUIRED) console.log('API token auth enabled');
+});
+
+attachVncBridge(server, {
+  validateRequest(req) {
+    if (!AUTH_REQUIRED) return true;
+    return Boolean(classifyToken(extractPresentedToken(req)));
+  },
+  isActive: () => remoteLogin.isActive(),
+  vncPort: remoteLogin.vncPort
 });
