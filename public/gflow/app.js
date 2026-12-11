@@ -328,7 +328,7 @@ function renderRunDetail(run) {
     </section>`).join('');
 
   const jobsHtml = (run.jobs || []).map((job) => `
-    <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id)} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('');
+    <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id)} ${job.error ? `• ${esc(job.error)}` : ''}${job.waitReason ? ` • ⏱ ${esc(job.waitReason)}` : ''}</div></button>`).join('');
 
   $('runDetail').innerHTML = `
     <div class="item-title"><span>Run ${esc(run.id.slice(0, 8))}</span>${statusPill(run.status)}</div>
@@ -347,7 +347,7 @@ async function loadQueue() {
   try {
     const data = await api('/api/jobs');
     $('queueList').innerHTML = (data.jobs || []).slice(0, 12).map((job) => `
-      <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id.slice(0, 8))} ${job.error ? `• ${esc(job.error)}` : ''}</div></button>`).join('') || '<div class="empty">Hàng đợi trống.</div>';
+      <button type="button" class="queue-item" data-job="${job.id}"><div class="item-title"><span>${esc(typeLabel(job.type))}</span>${statusPill(job.status)}</div><div class="item-sub">${esc(job.id.slice(0, 8))} ${job.error ? `• ${esc(job.error)}` : ''}${job.waitReason ? ` • ⏱ ${esc(job.waitReason)}` : ''}</div></button>`).join('') || '<div class="empty">Hàng đợi trống.</div>';
   } catch {}
 }
 

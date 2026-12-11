@@ -12,13 +12,20 @@ import { fileURLToPath } from 'url';
 
 import { createDb } from '../server/db.js';
 import {
+  PER_ACCOUNT_DAILY_CAP,
   PER_ACCOUNT_HOURLY_CAP,
+  TOTAL_DAILY_CAP,
   TOTAL_HOURLY_CAP,
   countRecentJobs,
+  explainWait,
+  getAccountState,
   isBlocked,
   isMediaBound,
   markBlocked,
+  pacingWaitMs,
   pickProfile,
+  recordSubmission,
+  recordSuccess,
   resolveExecutionAssignment
 } from '../server/rotation.js';
 
@@ -185,9 +192,87 @@ test('no healthy account -> null (job waits)', () => {
   assert.strictEqual(resolveExecutionAssignment(db, job, PROFILES), null);
 });
 
+console.log('unit: pacing / daily caps / escalation');
+
+test('recordSubmission paces submitting account longest; global gap covers all', () => {
+  const db = freshDb();
+  recordSubmission(db, 'acc_a');
+  assert.ok(pacingWaitMs(db, 'acc_a') > 0, 'acc_a should be paced');
+  // Global pacing deliberately covers every account right after a submission —
+  // back-to-back submits across different accounts are still a burst.
+  assert.ok(pacingWaitMs(db, 'acc_b') > 0, 'global gap applies to acc_b too');
+  assert.ok(pacingWaitMs(db, 'acc_a') >= pacingWaitMs(db, 'acc_b'), 'account pace outlasts global pace');
+  assert.strictEqual(pickProfile(db, PROFILES), null, 'nothing is eligible inside the global gap');
+  // Once the global gap expires, acc_b becomes pickable while acc_a stays paced.
+  const past = new Date(Date.now() - 1000).toISOString();
+  db.prepare("UPDATE account_state SET next_ok_at = ? WHERE profile = '__global__'").run(past);
+  assert.strictEqual(pickProfile(db, PROFILES), 'acc_b', 'rotation must pick the unpaced account');
+});
+
+test('paced account becomes eligible after its next_ok_at passes', () => {
+  const db = freshDb();
+  recordSubmission(db, 'acc_a');
+  // force expiry of both account and global pacing windows
+  const past = new Date(Date.now() - 1000).toISOString();
+  db.prepare('UPDATE account_state SET next_ok_at = ?').run(past);
+  assert.strictEqual(pacingWaitMs(db, 'acc_a'), 0);
+  assert.strictEqual(pickProfile(db, PROFILES), 'acc_a');
+});
+
+test('all accounts paced -> pickProfile null, explainWait mentions pacing', () => {
+  const db = freshDb();
+  recordSubmission(db, 'acc_a');
+  recordSubmission(db, 'acc_b');
+  assert.strictEqual(pickProfile(db, PROFILES), null);
+  const reason = explainWait(db, PROFILES);
+  assert.ok(/pacing/i.test(reason || ''), `expected pacing reason, got: ${reason}`);
+});
+
+test('per-account daily cap excludes saturated account', () => {
+  const db = freshDb();
+  // Spread over the day (10 min apart) so hourly caps stay quiet and only the
+  // daily cap binds.
+  for (let i = 0; i < PER_ACCOUNT_DAILY_CAP; i++) {
+    insertJob(db, { profile: 'acc_a', createdAt: new Date(Date.now() - i * 600 * 1000).toISOString() });
+  }
+  assert.strictEqual(pickProfile(db, PROFILES), 'acc_b');
+});
+
+test('total daily cap blocks everything', () => {
+  const db = freshDb();
+  for (let i = 0; i < TOTAL_DAILY_CAP; i++) {
+    insertJob(db, { profile: i % 2 ? 'acc_a' : 'acc_b', createdAt: new Date(Date.now() - i * 420 * 1000).toISOString() });
+  }
+  assert.strictEqual(pickProfile(db, PROFILES), null);
+  assert.ok(/daily total cap/i.test(explainWait(db, PROFILES) || ''));
+});
+
+test('circuit breaker escalates 6h -> 12h -> 24h and resets on success', () => {
+  const db = freshDb();
+  const t1 = Date.parse(markBlocked(db, 'acc_a')) - Date.now();
+  assert.ok(t1 > 5.9 * 3600e3 && t1 < 6.1 * 3600e3, `first block ~6h, got ${t1 / 3600e3}h`);
+  const t2 = Date.parse(markBlocked(db, 'acc_a')) - Date.now();
+  assert.ok(t2 > 11.9 * 3600e3 && t2 < 12.1 * 3600e3, `second block ~12h, got ${t2 / 3600e3}h`);
+  const t3 = Date.parse(markBlocked(db, 'acc_a')) - Date.now();
+  assert.ok(t3 > 23.9 * 3600e3, `third block ~24h, got ${t3 / 3600e3}h`);
+  const t4 = Date.parse(markBlocked(db, 'acc_a')) - Date.now();
+  assert.ok(t4 > 23.9 * 3600e3 && t4 < 24.2 * 3600e3, 'fourth block capped at 24h');
+  recordSuccess(db, 'acc_a');
+  assert.strictEqual(getAccountState(db, 'acc_a').block_count, 0);
+});
+
+test('explainWait reports all-blocked with retry estimate', () => {
+  const db = freshDb();
+  markBlocked(db, 'acc_a');
+  markBlocked(db, 'acc_b');
+  const reason = explainWait(db, PROFILES);
+  assert.ok(/paused/.test(reason || '') && /~\d+m/.test(reason || ''), `got: ${reason}`);
+});
+
 // ---------- integration: real server + fake-gflow ----------
 async function integration() {
-  console.log('integration: server boot with fake-gflow');
+  
+console.log('integration: server boot with fake-gflow');
 
   const port = 8893;
   const token = 'test-token-' + crypto.randomBytes(8).toString('hex');
@@ -201,6 +286,11 @@ async function integration() {
     GFLOW_FAKE_SCRIPT: path.join(ROOT, 'test', 'fake-gflow.cjs'),
     GFLOW_FAKE_PROFILES: 'acc_a,acc_b',
     GFLOW_REQUEUE_DELAY_MS: '800',
+    // Keep pacing nonzero (still exercised) but short enough for test timings.
+    GFLOW_PACE_ACCOUNT_MS: '200',
+    GFLOW_PACE_ACCOUNT_JITTER_MS: '100',
+    GFLOW_PACE_GLOBAL_MS: '50',
+    GFLOW_PACE_GLOBAL_JITTER_MS: '50',
     GFLOW_UI_OUTPUT_ROOT: path.join(serverTmp, 'out'),
     GFLOW_UI_STUDIO_ROOT: path.join(serverTmp, 'studio'),
     GFLOW_UI_DB: path.join(serverTmp, 'studio.db')

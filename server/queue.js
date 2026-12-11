@@ -8,6 +8,8 @@ import {
   listAuthProfiles,
   markBlocked,
   persistAssignment,
+  recordSubmission,
+  recordSuccess,
   requeueDelayMs,
   resolveExecutionAssignment
 } from './rotation.js';
@@ -43,6 +45,9 @@ async function runOne(ctx, job, assignment = null) {
   job.payload = assignment && !assignment.passthrough
     ? persistAssignment(ctx.db, job.id, assignment)
     : (parseJson(job.payload_json) || {});
+  // Counted at execution start, not finish: the submission is what Google sees.
+  // Failed attempts pace the account exactly like successful ones.
+  if (!assignment?.passthrough && job.payload?.profile) recordSubmission(ctx.db, job.payload.profile);
   const result = await runGflow(buildJobArgs(job), timeoutFor(job.type), jobEnv(ctx.db, job.payload?.profile));
   const parsed = parseJson(result.stdout);
   const files = scanDirectoryFiles(job.out_dir);
@@ -71,6 +76,9 @@ async function runOne(ctx, job, assignment = null) {
   }
 
   const combinedOutput = `${result.stdout}\n${result.stderr}\n${error}`;
+  if ((status === 'success' || status === 'partial') && !assignment?.passthrough && job.payload?.profile) {
+    recordSuccess(ctx.db, job.payload.profile);
+  }
   if (status !== 'success' && status !== 'partial' && BLOCK_ERROR_RE.test(combinedOutput) && job.payload?.profile) {
     const until = markBlocked(ctx.db, job.payload.profile, 'google unusual-activity rate limit');
     error = `${error} [rotation: account "${job.payload.profile}" paused until ${until}]`.trim();

@@ -148,9 +148,18 @@ export function createDb(dbPath) {
       profile TEXT PRIMARY KEY,
       blocked_until TEXT,
       block_reason TEXT NOT NULL DEFAULT '',
+      next_ok_at TEXT,
+      block_count INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
   `);
+  // Columns added after initial deploys — SQLite has no ADD COLUMN IF NOT EXISTS.
+  for (const ddl of [
+    'ALTER TABLE account_state ADD COLUMN next_ok_at TEXT',
+    'ALTER TABLE account_state ADD COLUMN block_count INTEGER NOT NULL DEFAULT 0'
+  ]) {
+    try { db.exec(ddl); } catch { /* column already present */ }
+  }
   return db;
 }
 

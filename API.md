@@ -104,9 +104,12 @@ Server tự động xoay tài khoản Google và giới hạn tốc độ để 
 - Mỗi job generation mới (`image-t2i`, `image-i2i` không kèm media Flow, `video-t2v`...) được gán account **lúc thực thi**, không phải lúc tạo. `settings.profile` trong request chỉ còn là gợi ý (và hoàn toàn có thể bỏ trống).
 - Account được chọn: ít job nhất trong giờ qua, không bị khóa, chưa chạm cap.
 - Cap mặc định: **20 job/giờ/account** và **40 job/giờ toàn server** (tính cả job fail — request fail vẫn đã tới backend Google). Chỉnh bằng env `GFLOW_HOURLY_CAP_PER_ACCOUNT` / `GFLOW_HOURLY_CAP_TOTAL`.
+- Cap ngày: **100 job/ngày/account** và **180 job/ngày toàn server** (cửa sổ trượt 24h) — cap giờ cho phép 480 job/ngày/account, mức không con người nào dùng. Chỉnh bằng `GFLOW_DAILY_CAP_PER_ACCOUNT` / `GFLOW_DAILY_CAP_TOTAL`.
+- **Pacing giả lập con người**: giữa 2 submission liên tiếp trên cùng account tối thiểu 150–300s (150s + jitter ngẫu nhiên tới 150s), và giữa 2 submission bất kỳ toàn server tối thiểu 30–90s. Cap giờ cho phép burst 20 job trong 1 phút — đó là tín hiệu bot mạnh nhất; pacing là lớp chặn burst đó. Env: `GFLOW_PACE_ACCOUNT_MS`, `GFLOW_PACE_ACCOUNT_JITTER_MS`, `GFLOW_PACE_GLOBAL_MS`, `GFLOW_PACE_GLOBAL_JITTER_MS`. Pacing persist qua restart và được tính kể cả job fail.
 - Job thao tác trên media đã có trong Flow (upscale/edit/extend, i2v với frame là media_id) **không xoay được** — buộc chạy đúng account sở hữu media, nhưng vẫn tuân cap.
 - Job local (`video-assemble`, `video-captions`) không chiếm quota.
-- Khi job fail với `UNUSUAL_ACTIVITY`: account đó bị **khóa 6 giờ** (`GFLOW_BLOCK_COOLDOWN_MS`). Các job tiếp theo tự chuyển sang account khỏe; nếu không còn account nào, job **nằm chờ trong queue** (retry mỗi 60s, chỉnh `GFLOW_REQUEUE_DELAY_MS`) thay vì hammer Google — kinh nghiệm cho thấy hammer làm block kéo dài.
+- Khi job fail với `UNUSUAL_ACTIVITY`: account đó bị **khóa leo thang 6h → 12h → 24h** theo số lần bị block liên tiếp (`GFLOW_BLOCK_COOLDOWN_MS` là nền). Một job thành công reset thang leo về 0 — bằng chứng account khỏe lại. Các job tiếp theo tự chuyển sang account khỏe; nếu không còn account nào, job **nằm chờ trong queue** (retry mỗi 60s, chỉnh `GFLOW_REQUEUE_DELAY_MS`) thay vì hammer Google — kinh nghiệm cho thấy hammer làm block kéo dài.
+- Job đang chờ trong queue kèm trường `waitReason` trong API (`GET /api/jobs`, `GET /api/runs/:id`): giải thích đang chờ vì pacing, cap, hay tất cả account bị khóa — kèm ước lượng thời gian chờ.
 - Xoay acc không phải bất tử: các account cùng máy/IP/fingerprint vẫn có thể bị Google liên kết. Cap tồn tại là vì lý do đó.
 
 **`GET /api/profiles`** — response giờ kèm trạng thái rotation:
@@ -116,10 +119,10 @@ Server tự động xoay tài khoản Google và giới hạn tốc độ để 
   "profiles": [
     {
       "name": "acc_a", "cookies_present": true, "google_account": "...",
-      "rotation": { "blocked_until": null, "block_reason": "", "recent_hourly_jobs": 3, "hourly_cap": 20 }
+      "rotation": { "blocked_until": null, "block_reason": "", "block_count": 0, "recent_hourly_jobs": 3, "hourly_cap": 20, "recent_daily_jobs": 10, "daily_cap": 100, "pace_wait_ms": 0 }
     }
   ],
-  "rotation": { "per_account_hourly_cap": 20, "total_hourly_cap": 40, "total_recent_hourly_jobs": 3 }
+  "rotation": { "per_account_hourly_cap": 20, "total_hourly_cap": 40, "total_recent_hourly_jobs": 3, "per_account_daily_cap": 100, "total_daily_cap": 180, "total_recent_daily_jobs": 25 }
 }
 ```
 

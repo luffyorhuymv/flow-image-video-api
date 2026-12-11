@@ -4,9 +4,24 @@ import { parseJson, runGflow } from './gflow.js';
 // triggered PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC, so stay well under).
 export const PER_ACCOUNT_HOURLY_CAP = Number(process.env.GFLOW_HOURLY_CAP_PER_ACCOUNT || 20);
 export const TOTAL_HOURLY_CAP = Number(process.env.GFLOW_HOURLY_CAP_TOTAL || 40);
+export const PER_ACCOUNT_DAILY_CAP = Number(process.env.GFLOW_DAILY_CAP_PER_ACCOUNT || 100);
+export const TOTAL_DAILY_CAP = Number(process.env.GFLOW_DAILY_CAP_TOTAL || 180);
 export const BLOCK_COOLDOWN_MS = Number(process.env.GFLOW_BLOCK_COOLDOWN_MS || 6 * 60 * 60 * 1000);
+// Human-like pacing: a minimum randomized gap between consecutive submissions
+// on the same account (and a smaller global gap). Hourly caps alone still allow
+// bursts — 20 submissions inside one minute — which is the strongest bot signal
+// there is. Defaults average ~3.75 min/account and ~1 min globally.
+export const PACE_ACCOUNT_MS = Number(process.env.GFLOW_PACE_ACCOUNT_MS || 150 * 1000);
+export const PACE_ACCOUNT_JITTER_MS = Number(process.env.GFLOW_PACE_ACCOUNT_JITTER_MS || 150 * 1000);
+export const PACE_GLOBAL_MS = Number(process.env.GFLOW_PACE_GLOBAL_MS || 30 * 1000);
+export const PACE_GLOBAL_JITTER_MS = Number(process.env.GFLOW_PACE_GLOBAL_JITTER_MS || 60 * 1000);
 const PROFILE_CACHE_MS = 60 * 1000;
 const REQUEUE_DELAY_MS = Number(process.env.GFLOW_REQUEUE_DELAY_MS || 60 * 1000);
+// Escalating circuit breaker: repeated unusual-activity blocks double the
+// cooldown (6h -> 12h -> 24h cap). Google extended our block past 24h after a
+// hammering session — retrying eagerly on a fixed short cooldown repeats that.
+const BLOCK_ESCALATION_MAX_EXPONENT = 2;
+const GLOBAL_PACE_KEY = '__global__';
 
 // Job types that never touch a Google account (local ffmpeg work).
 const LOCAL_TYPES = new Set(['video-assemble', 'video-captions']);
@@ -31,22 +46,27 @@ export function invalidateProfileCache() {
   profilesCache.at = 0;
 }
 
-function isoHourAgo() {
-  return new Date(Date.now() - 3600 * 1000).toISOString();
-}
-
 const LOCAL_TYPE_LIST = [...LOCAL_TYPES].map((t) => `'${t}'`).join(',');
 
-// Counts attempts in the last hour, successes and failures alike — a blocked
-// request still reached Google's backend. Assignment is persisted at execution
-// start, so this measures actual per-account submission rate. Local ffmpeg
-// jobs never hit Google and are excluded even though they carry a profile hint.
-export function countRecentJobs(db, profile = null) {
-  const cutoff = isoHourAgo();
+// Counts attempts inside a rolling window, successes and failures alike — a
+// blocked request still reached Google's backend. Assignment is persisted at
+// execution start, so this measures actual per-account submission rate. Local
+// ffmpeg jobs never hit Google and are excluded even though they carry a
+// profile hint.
+export function countJobsInWindow(db, windowMs, profile = null) {
+  const cutoff = new Date(Date.now() - windowMs).toISOString();
   if (profile) {
     return db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE created_at > ? AND type NOT IN (${LOCAL_TYPE_LIST}) AND json_extract(payload_json, '$.profile') = ?`).get(cutoff, profile).n;
   }
   return db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE created_at > ? AND type NOT IN (${LOCAL_TYPE_LIST}) AND json_extract(payload_json, '$.profile') IS NOT NULL`).get(cutoff).n;
+}
+
+export function countRecentJobs(db, profile = null) {
+  return countJobsInWindow(db, 3600 * 1000, profile);
+}
+
+export function countDailyJobs(db, profile = null) {
+  return countJobsInWindow(db, 24 * 3600 * 1000, profile);
 }
 
 export function getAccountState(db, profile) {
@@ -54,13 +74,62 @@ export function getAccountState(db, profile) {
 }
 
 export function markBlocked(db, profile, reason = '') {
-  const until = new Date(Date.now() + BLOCK_COOLDOWN_MS).toISOString();
+  const previous = getAccountState(db, profile);
+  const count = (previous?.block_count || 0) + 1;
+  const cooldown = BLOCK_COOLDOWN_MS * 2 ** Math.min(count - 1, BLOCK_ESCALATION_MAX_EXPONENT);
+  const until = new Date(Date.now() + cooldown).toISOString();
   db.prepare(`
-    INSERT INTO account_state (profile, blocked_until, block_reason, updated_at)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(profile) DO UPDATE SET blocked_until = excluded.blocked_until, block_reason = excluded.block_reason, updated_at = excluded.updated_at
-  `).run(profile, until, reason.slice(0, 200), new Date().toISOString());
+    INSERT INTO account_state (profile, blocked_until, block_reason, block_count, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(profile) DO UPDATE SET blocked_until = excluded.blocked_until, block_reason = excluded.block_reason, block_count = excluded.block_count, updated_at = excluded.updated_at
+  `).run(profile, until, reason.slice(0, 200), count, new Date().toISOString());
   return until;
+}
+
+// A successful submission is evidence the account is healthy again — reset the
+// escalation ladder so the next isolated block starts back at the base cooldown.
+export function recordSuccess(db, profile) {
+  if (!profile) return;
+  db.prepare(`
+    INSERT INTO account_state (profile, block_count, updated_at)
+    VALUES (?, 0, ?)
+    ON CONFLICT(profile) DO UPDATE SET block_count = 0, updated_at = excluded.updated_at
+  `).run(profile, new Date().toISOString());
+}
+
+function randomJitter(maxMs) {
+  return Math.floor(Math.random() * Math.max(1, maxMs));
+}
+
+// Records that a submission is starting right now and computes the earliest
+// moment the next one may follow, per account and globally. Persisted so the
+// pacing survives server restarts and the jitter draw is stable across checks.
+export function recordSubmission(db, profile) {
+  const nowIso = new Date().toISOString();
+  if (profile) {
+    const nextOk = new Date(Date.now() + PACE_ACCOUNT_MS + randomJitter(PACE_ACCOUNT_JITTER_MS)).toISOString();
+    db.prepare(`
+      INSERT INTO account_state (profile, next_ok_at, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET next_ok_at = excluded.next_ok_at, updated_at = excluded.updated_at
+    `).run(profile, nextOk, nowIso);
+  }
+  const globalNextOk = new Date(Date.now() + PACE_GLOBAL_MS + randomJitter(PACE_GLOBAL_JITTER_MS)).toISOString();
+  db.prepare(`
+    INSERT INTO account_state (profile, next_ok_at, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(profile) DO UPDATE SET next_ok_at = excluded.next_ok_at, updated_at = excluded.updated_at
+  `).run(GLOBAL_PACE_KEY, globalNextOk, nowIso);
+}
+
+// Milliseconds until pacing allows the next submission for this account,
+// factoring in the global gap. 0 means go ahead.
+export function pacingWaitMs(db, profile) {
+  const waits = [0];
+  for (const key of [profile, GLOBAL_PACE_KEY]) {
+    if (!key) continue;
+    const at = getAccountState(db, key)?.next_ok_at;
+    if (at) waits.push(Math.max(0, Date.parse(at) - Date.now()));
+  }
+  return Math.max(...waits);
 }
 
 export function isBlocked(db, profile) {
@@ -102,29 +171,70 @@ function projectForProfile(db, workspaceId, profile) {
 }
 
 function candidates(db, authProfiles) {
+  // google_account is written only after a *verified* sign-in. cookies_present
+  // is useless as a criterion: Chrome creates the cookie DB at first launch,
+  // so abandoned login attempts would otherwise poison the rotation pool and
+  // every job routed to them would fail auth.
   const usable = authProfiles
-    .filter((p) => p.cookies_present || p.google_account)
+    .filter((p) => p.google_account)
     .map((p) => p.name)
     .filter(Boolean);
   const totalCount = countRecentJobs(db);
+  const totalDaily = countDailyJobs(db);
   return usable.map((name) => ({
     name,
     blocked: isBlocked(db, name),
     recentCount: countRecentJobs(db, name),
-    totalCount
+    dailyCount: countDailyJobs(db, name),
+    paceWait: pacingWaitMs(db, name),
+    totalCount,
+    totalDaily
   }));
 }
 
 // Picks the least-loaded healthy account for a fresh generation, or null when
-// every account is blocked/capped or the aggregate cap is hit.
+// every account is blocked/capped/paced or an aggregate cap is hit.
 export function pickProfile(db, authProfiles) {
   const pool = candidates(db, authProfiles);
   if (!pool.length) return null;
-  if (pool[0].totalCount >= TOTAL_HOURLY_CAP) return null;
-  const healthy = pool.filter((c) => !c.blocked && c.recentCount < PER_ACCOUNT_HOURLY_CAP);
+  if (pool[0].totalCount >= TOTAL_HOURLY_CAP || pool[0].totalDaily >= TOTAL_DAILY_CAP) return null;
+  const healthy = pool.filter((c) => !c.blocked
+    && c.recentCount < PER_ACCOUNT_HOURLY_CAP
+    && c.dailyCount < PER_ACCOUNT_DAILY_CAP
+    && c.paceWait <= 0);
   if (!healthy.length) return null;
   healthy.sort((a, b) => a.recentCount - b.recentCount || a.name.localeCompare(b.name));
   return healthy[0].name;
+}
+
+// Explains, for display purposes, why queued jobs are not starting right now.
+// Returns a short English string or null when a slot appears open. Informational
+// only — the authoritative decision is resolveExecutionAssignment.
+export function explainWait(db, authProfiles) {
+  const pool = candidates(db, authProfiles);
+  if (!pool.length) return 'no verified accounts signed in';
+  if (pool[0].totalDaily >= TOTAL_DAILY_CAP) return 'daily total cap reached — resets within 24h';
+  if (pool[0].totalCount >= TOTAL_HOURLY_CAP) return 'hourly total cap reached — retrying within the hour';
+  const eligible = pool.filter((c) => !c.blocked);
+  if (!eligible.length) {
+    const times = pool
+      .map((c) => getAccountState(db, c.name)?.blocked_until)
+      .filter(Boolean)
+      .map((t) => Date.parse(t));
+    if (times.length) {
+      const mins = Math.max(1, Math.round((Math.min(...times) - Date.now()) / 60000));
+      return `all accounts paused after unusual-activity blocks — first retry in ~${mins}m`;
+    }
+    return 'all accounts paused';
+  }
+  const uncapped = eligible.filter((c) => c.recentCount < PER_ACCOUNT_HOURLY_CAP && c.dailyCount < PER_ACCOUNT_DAILY_CAP);
+  if (!uncapped.length) return 'per-account caps reached — retrying within the hour';
+  const paces = uncapped.map((c) => c.paceWait).filter((w) => w > 0);
+  if (paces.length && uncapped.every((c) => c.paceWait > 0)) {
+    const secs = Math.max(1, Math.round(Math.min(...paces) / 1000));
+    return `pacing submissions to look human — next in ~${secs}s`;
+  }
+  return null;
 }
 
 // Resolves which profile a queued job should run with, right before execution.
@@ -142,7 +252,10 @@ export function resolveExecutionAssignment(db, job, authProfiles) {
     // Media-bound jobs cannot rotate away, but caps still apply — they hit the
     // same Google backend. Strictness here is what keeps accounts unflagged.
     if (countRecentJobs(db, profile) >= PER_ACCOUNT_HOURLY_CAP) return null;
+    if (countDailyJobs(db, profile) >= PER_ACCOUNT_DAILY_CAP) return null;
     if (countRecentJobs(db) >= TOTAL_HOURLY_CAP) return null;
+    if (countDailyJobs(db) >= TOTAL_DAILY_CAP) return null;
+    if (pacingWaitMs(db, profile) > 0) return null;
   } else {
     profile = pickProfile(db, authProfiles);
     if (!profile) return null;

@@ -24,7 +24,7 @@ import { createApiKey, listApiKeys, lookupApiKey, revokeApiKey } from './server/
 import { createRemoteLoginManager, remoteLoginSupported } from './server/remote-login.js';
 import { attachVncBridge } from './server/vnc-bridge.js';
 import { importCookies, profileInUse } from './server/cookie-sync.js';
-import { PER_ACCOUNT_HOURLY_CAP, TOTAL_HOURLY_CAP, countRecentJobs, getAccountState } from './server/rotation.js';
+import { PER_ACCOUNT_HOURLY_CAP, PER_ACCOUNT_DAILY_CAP, TOTAL_HOURLY_CAP, TOTAL_DAILY_CAP, countDailyJobs, countRecentJobs, explainWait, getAccountState, listAuthProfiles, pacingWaitMs } from './server/rotation.js';
 import { getProfileProxy, setProfileProxy, validateProxyString, setupHeadedDisplay, headedModeActive } from './server/runenv.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -379,8 +379,12 @@ app.get('/api/profiles', async (req, res) => {
       rotation: {
         blocked_until: blocked ? state.blocked_until : null,
         block_reason: blocked ? state.block_reason : '',
+        block_count: state?.block_count || 0,
         recent_hourly_jobs: countRecentJobs(db, profile.name),
-        hourly_cap: PER_ACCOUNT_HOURLY_CAP
+        hourly_cap: PER_ACCOUNT_HOURLY_CAP,
+        recent_daily_jobs: countDailyJobs(db, profile.name),
+        daily_cap: PER_ACCOUNT_DAILY_CAP,
+        pace_wait_ms: pacingWaitMs(db, profile.name)
       }
     };
   });
@@ -389,7 +393,10 @@ app.get('/api/profiles', async (req, res) => {
     rotation: {
       per_account_hourly_cap: PER_ACCOUNT_HOURLY_CAP,
       total_hourly_cap: TOTAL_HOURLY_CAP,
-      total_recent_hourly_jobs: countRecentJobs(db)
+      total_recent_hourly_jobs: countRecentJobs(db),
+      per_account_daily_cap: PER_ACCOUNT_DAILY_CAP,
+      total_daily_cap: TOTAL_DAILY_CAP,
+      total_recent_daily_jobs: countDailyJobs(db)
     }
   });
 });
@@ -689,10 +696,12 @@ app.get('/api/runs', (req, res) => {
   res.json({ runs: rows.map((row) => publicRun(row, false)) });
 });
 
-app.get('/api/runs/:id', (req, res) => {
+app.get('/api/runs/:id', async (req, res) => {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(req.params.id);
   if (!run) return notFound(res, 'Run not found');
-  res.json({ run: publicRun(run) });
+  const serialized = publicRun(run);
+  if (serialized.jobs) serialized.jobs = await annotateQueuedJobs(serialized.jobs);
+  res.json({ run: serialized });
 });
 
 app.post('/api/runs/:id/submit', async (req, res) => {
@@ -768,15 +777,33 @@ app.post('/api/scenes/:id/select-image', (req, res) => {
   res.json({ scene: publicScene(db.prepare('SELECT * FROM scenes WHERE id = ?').get(scene.id)) });
 });
 
-app.get('/api/jobs', (req, res) => {
+// Queue-wide explanation of why queued jobs are waiting (pacing, caps, blocks).
+// Attached to queued jobs so the UI can show a real reason instead of silence.
+async function annotateQueuedJobs(jobs) {
+  if (!jobs.some((job) => job?.status === 'queued')) return jobs;
+  let reason = null;
+  try {
+    reason = explainWait(db, await listAuthProfiles());
+  } catch {
+    reason = null;
+  }
+  if (reason) for (const job of jobs) {
+    if (job?.status === 'queued') job.waitReason = reason;
+  }
+  return jobs;
+}
+
+app.get('/api/jobs', async (req, res) => {
   const rows = db.prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 200').all();
-  res.json({ jobs: rows.map((row) => publicJob(db, row)), queued: queueCtx.queue.length });
+  const jobs = await annotateQueuedJobs(rows.map((row) => publicJob(db, row)));
+  res.json({ jobs, queued: queueCtx.queue.length });
 });
 
-app.get('/api/jobs/:id', (req, res) => {
+app.get('/api/jobs/:id', async (req, res) => {
   const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(req.params.id);
   if (!job) return notFound(res, 'Job not found');
-  res.json({ job: publicJob(db, job) });
+  const [annotated] = await annotateQueuedJobs([publicJob(db, job)]);
+  res.json({ job: annotated });
 });
 
 app.get('/api/jobs/:id/files/:name', (req, res) => {
