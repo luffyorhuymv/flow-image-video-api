@@ -194,8 +194,9 @@ function candidates(db, authProfiles) {
 
 // Picks the least-loaded healthy account for a fresh generation, or null when
 // every account is blocked/capped/paced or an aggregate cap is hit.
-export function pickProfile(db, authProfiles) {
-  const pool = candidates(db, authProfiles);
+export function pickProfile(db, authProfiles, exclude = null) {
+  let pool = candidates(db, authProfiles);
+  if (exclude?.size) pool = pool.filter((c) => !exclude.has(c.name));
   if (!pool.length) return null;
   if (pool[0].totalCount >= TOTAL_HOURLY_CAP || pool[0].totalDaily >= TOTAL_DAILY_CAP) return null;
   const healthy = pool.filter((c) => !c.blocked
@@ -240,7 +241,7 @@ export function explainWait(db, authProfiles) {
 // Resolves which profile a queued job should run with, right before execution.
 // Returns { profile, project, projectName } or null when the job must wait.
 // Local job types pass through unchanged (empty object = keep payload as-is).
-export function resolveExecutionAssignment(db, job, authProfiles) {
+export function resolveExecutionAssignment(db, job, authProfiles, exclude = null) {
   const payload = parseJson(job.payload_json) || {};
   if (LOCAL_TYPES.has(job.type)) return { passthrough: true };
 
@@ -248,6 +249,7 @@ export function resolveExecutionAssignment(db, job, authProfiles) {
   if (isMediaBound(payload)) {
     profile = projectOwnerProfile(db, payload.project) || payload.profile || null;
     if (!profile) return null;
+    if (exclude?.has(profile)) return null;
     if (isBlocked(db, profile)) return null;
     // Media-bound jobs cannot rotate away, but caps still apply — they hit the
     // same Google backend. Strictness here is what keeps accounts unflagged.
@@ -257,7 +259,7 @@ export function resolveExecutionAssignment(db, job, authProfiles) {
     if (countDailyJobs(db) >= TOTAL_DAILY_CAP) return null;
     if (pacingWaitMs(db, profile) > 0) return null;
   } else {
-    profile = pickProfile(db, authProfiles);
+    profile = pickProfile(db, authProfiles, exclude);
     if (!profile) return null;
   }
 

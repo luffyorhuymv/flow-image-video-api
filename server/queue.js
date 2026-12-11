@@ -18,11 +18,19 @@ const IMAGE_TIMEOUT_MS = Number(process.env.GFLOW_UI_IMAGE_TIMEOUT_MS || 6 * 60 
 const VIDEO_TIMEOUT_MS = Number(process.env.GFLOW_UI_VIDEO_TIMEOUT_MS || 15 * 60 * 1000);
 const LOCAL_TIMEOUT_MS = Number(process.env.GFLOW_UI_LOCAL_TIMEOUT_MS || 5 * 60 * 1000);
 
+// Parallel execution model: one job per account at a time, up to
+// GFLOW_MAX_PARALLEL total. Serial execution was the real throughput ceiling
+// (~40 img/hr regardless of caps) — account rotation only pays off when
+// accounts actually run concurrently.
+const MAX_PARALLEL = Number(process.env.GFLOW_MAX_PARALLEL || 2);
+
 export function createQueue(db) {
   const ctx = {
     db,
     queue: [],
     queueRunning: false,
+    runningAccounts: new Set(),
+    activeJobs: 0,
     processQueue: () => processQueue(ctx)
   };
   return ctx;
@@ -107,45 +115,50 @@ async function processQueue(ctx) {
   if (ctx.queueRunning) return;
   ctx.queueRunning = true;
   try {
-    while (ctx.queue.length) {
-      // Scan for the first job that can run right now. Jobs that must wait
-      // (no healthy account under caps) stay queued; later jobs may still run.
-      let picked = null;
-      let pickedIndex = -1;
-      let assignment = null;
-      let authProfiles = null;
-      for (let i = 0; i < ctx.queue.length; i++) {
-        const id = ctx.queue[i];
-        const job = jobRow(ctx.db, id);
-        if (!job || job.status !== 'queued') {
-          ctx.queue.splice(i, 1);
-          i--;
-          continue;
-        }
-        if (!authProfiles) authProfiles = await listAuthProfiles();
-        let candidate = null;
-        try {
-          candidate = await resolveExecutionAssignment(ctx.db, job, authProfiles);
-        } catch {
-          // Resolution failure (db hiccup etc.) must not kill the queue loop —
-          // the job simply waits for the next retry round.
-        }
-        if (candidate) {
-          picked = job;
-          pickedIndex = i;
-          assignment = candidate;
-          break;
-        }
+    // Start every job that can run right now. Jobs that must wait (no healthy
+    // account under caps, pacing, or their account already busy) stay queued;
+    // later jobs may still run. Completion of any job re-triggers the pass.
+    let authProfiles = null;
+    for (let i = 0; i < ctx.queue.length; i++) {
+      if (ctx.activeJobs >= MAX_PARALLEL) break;
+      const id = ctx.queue[i];
+      const job = jobRow(ctx.db, id);
+      if (!job || job.status !== 'queued') {
+        ctx.queue.splice(i, 1);
+        i--;
+        continue;
       }
-      if (!picked) break;
-      ctx.queue.splice(pickedIndex, 1);
+      if (!authProfiles) authProfiles = await listAuthProfiles();
+      let candidate = null;
       try {
-        await runOne(ctx, picked, assignment);
-      } catch (error) {
-        ctx.db.prepare('UPDATE jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?')
-          .run('failed', String(error?.message || error), now(), picked.id);
-        await handleJobFinished(ctx, jobRow(ctx.db, picked.id));
+        candidate = await resolveExecutionAssignment(ctx.db, job, authProfiles, ctx.runningAccounts);
+      } catch {
+        // Resolution failure (db hiccup etc.) must not kill the queue loop —
+        // the job simply waits for the next retry round.
       }
+      if (!candidate) continue;
+      ctx.queue.splice(i, 1);
+      i--;
+      // Reserve the account synchronously, before any await — otherwise two
+      // jobs scanned in the same pass could race onto the same account.
+      const account = candidate.passthrough ? `local:${job.id}` : candidate.profile;
+      if (!account) continue;
+      ctx.runningAccounts.add(account);
+      ctx.activeJobs++;
+      const finish = () => {
+        ctx.runningAccounts.delete(account);
+        ctx.activeJobs--;
+        processQueue(ctx);
+      };
+      runOne(ctx, job, candidate)
+        .catch((error) => {
+          try {
+            ctx.db.prepare('UPDATE jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?')
+              .run('failed', String(error?.message || error), now(), job.id);
+          } catch { /* db hiccup — job state stays as-is */ }
+          return handleJobFinished(ctx, jobRow(ctx.db, job.id)).catch(() => {});
+        })
+        .finally(finish);
     }
     if (ctx.queue.length) scheduleRetry(ctx);
   } finally {
